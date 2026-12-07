@@ -86,7 +86,8 @@ const client = new Client({
 })
 
 if (process.env.CURSED_MUSIC_ENABLED === "true") {
-    client.cursedMusic = require("./music/runtime").createMusic(client, process.env, log)
+    try { client.cursedMusic = require("./music/runtime").createMusic(client, process.env, log) }
+    catch { log.error("Music configuration invalid; other bot features remain available. Check the staging node settings.") }
 }
 
 registerEvent(client, Events.ClientReady, async (clientUser) => {

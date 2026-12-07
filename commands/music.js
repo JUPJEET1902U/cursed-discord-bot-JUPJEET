@@ -6,6 +6,7 @@ const { getServerConfig, updateGuildConfigAndWait, isChannelAllowed } = require(
 const { settingsFrom, validateGuildSettings, parseSettingValue, defaults } = require("../music/settings")
 const library = require("../music/library")
 const { publicTrack, queueRevision } = require("../music/engine")
+const { formatTime } = require("../music/upstreamPlayback")
 const log = require("../utils/logger").child("Music")
 
 const descriptions = {
@@ -105,7 +106,7 @@ function formatLibrary(data, name) {
 function nowPlaying(player) {
     const track = publicTrack(player?.queue.current)
     if (!track) return "Nothing is playing."
-    const duration = ms => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`
+    const duration = ms => formatTime(ms)
     const progress = Math.max(0, Math.min(12, Math.floor((player.position || 0) / Math.max(track.duration, 1) * 12)))
     const embed = new EmbedBuilder().setColor(0x35415b).setTitle(track.title).setDescription(`${track.artist}\n\n${track.isStream ? "Live stream" : `${duration(player.position || 0)}  ${"━".repeat(progress)}${"─".repeat(12 - progress)}  ${duration(track.duration)}`}`)
         .addFields({ name: "Status", value: player.paused ? "Paused" : player.playing ? "Playing" : "Idle", inline: true }, { name: "Volume", value: `${player.volume}%`, inline: true }, { name: "Queue", value: `${player.queue.tracks.length} pending`, inline: true }, {name:"Requested by", value: track.requesterId ? `<@${track.requesterId}>` : "Unknown",inline:true})

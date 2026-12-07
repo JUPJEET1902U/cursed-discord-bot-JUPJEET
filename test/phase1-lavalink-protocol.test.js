@@ -11,20 +11,20 @@ const { createMusic } = require("../music/runtime")
 const GUILD="123456789012345678", VOICE="223456789012345678", BOT="323456789012345678", USER="423456789012345678"
 const sessionId="isolated-test-session"
 function track(name) {return {encoded:`encoded-${name}`,info:{identifier:name,isSeekable:true,author:"Test artist",length:120000,isStream:false,position:0,title:name,uri:`https://soundcloud.com/test/${name}`,artworkUrl:null,isrc:null,sourceName:"soundcloud"},pluginInfo:{},userData:{}}}
-const info={version:{semver:"4.2.2",major:4,minor:2,patch:2},buildTime:0,git:{},jvm:"17",lavaplayer:"test",sourceManagers:["soundcloud"],filters:["volume","equalizer","timescale","karaoke"],plugins:[]}
+const info={version:{semver:"4.2.2",major:4,minor:2,patch:2},buildTime:0,git:{},jvm:"17",lavaplayer:"test",sourceManagers:["youtube"],filters:["volume","equalizer","timescale","karaoke"],plugins:[]}
 function json(res,value,status=200){res.writeHead(status,{"Content-Type":"application/json"});res.end(JSON.stringify(value))}
 async function until(predicate,deadline=10000){const start=Date.now();while(!predicate()){if(Date.now()-start>deadline)throw Error("Timed out waiting for protocol state");await new Promise(r=>setTimeout(r,25))}}
 
 test("actual Lavalink v4 client connects, buffers DAVE voice packets, plays and transitions tracks and resumes node", {timeout:25000}, async t=>{
     let socket, connections=0, lastResumeHeader, voicePayload, sessionPatched=false, lastEnd
-    const players=new Map(), played=[]
+    const players=new Map(), played=[], identifiers=[]
     function send(value){if(socket?.readyState===1)socket.send(JSON.stringify(value))}
     const server=http.createServer(async(req,res)=>{
         try {
             const url=new URL(req.url,"http://127.0.0.1")
             assert.equal(req.headers.authorization,"fixture-password")
             if(url.pathname==="/v4/info")return json(res,info)
-            if(url.pathname==="/v4/loadtracks")return json(res,{loadType:"search",data:[track(url.searchParams.get("identifier").replace(/^scsearch:/,""))]})
+            if(url.pathname==="/v4/loadtracks"){const identifier=url.searchParams.get("identifier");identifiers.push(identifier);return json(res,{loadType:"search",data:[track(identifier.replace(/^(?:scsearch|ytsearch):/,""))]})}
             if(url.pathname===`/v4/sessions/${sessionId}`&&req.method==="PATCH"){sessionPatched=true;return json(res,{resuming:true,timeout:120})}
             if(url.pathname===`/v4/sessions/${sessionId}/players`)return json(res,[...players.values()])
             if(url.pathname===`/v4/sessions/${sessionId}/players/${GUILD}`){
@@ -42,7 +42,7 @@ test("actual Lavalink v4 client connects, buffers DAVE voice packets, plays and 
                     if(payload.voice)send({op:"playerUpdate",guildId:GUILD,state:next.state})
                     if(payload.track?.encoded)send({op:"event",type:"TrackStartEvent",guildId:GUILD,track:next.track})
                     else if(payload.track&&old.track){ lastEnd={op:"event",type:"TrackEndEvent",guildId:GUILD,track:old.track,reason:"stopped"};send(lastEnd) }
-                },10)
+                }, payload.track?.encoded ? 100 : 10)
                 return
             }
             json(res,{error:"unknown fixture route"},404)
@@ -66,11 +66,14 @@ test("actual Lavalink v4 client connects, buffers DAVE voice packets, plays and 
     const music=createMusic(client,{CURSED_MUSIC_ENABLED:"true",LAVALINK_HOST:"127.0.0.1",LAVALINK_PORT:String(server.address().port),LAVALINK_PASSWORD:"fixture-password"},{info(){},warn(){}})
     t.after(()=>music.close())
     await music.init();await until(()=>music.engine.ready()&&sessionPatched)
+    await music.engine.search("https://www.youtube.com/watch?v=abcdefghijk",USER)
+    assert.equal(identifiers[0],"https://www.youtube.com/watch?v=abcdefghijk")
     const add=query=>music.engine.play({guildId:GUILD,voiceChannelId:VOICE,textChannelId:VOICE,requesterId:USER,query})
     assert.equal((await add("first")).added,1)
+    assert.equal(identifiers[1],"ytsearch:first")
     await until(()=>played.includes("first")&&music.engine.snapshot(GUILD).player.status==="playing")
     assert.deepEqual(voicePayload,{token:"fixture-voice-token",endpoint:"fixture.invalid",sessionId:"fixture-voice-session",channelId:VOICE})
-    await add("second");await music.engine.action(GUILD,VOICE,"pause");assert.equal(music.engine.snapshot(GUILD).player.status,"paused")
+    await add("second");await music.engine.action(GUILD,VOICE,"pause");await new Promise(r=>setTimeout(r,150));assert.equal(music.engine.snapshot(GUILD).player.status,"paused")
     await music.engine.action(GUILD,VOICE,"resume");await music.engine.action(GUILD,VOICE,"forceskip")
     await until(()=>played.includes("second")&&music.engine.snapshot(GUILD).player.current?.title==="second")
     assert.ok(lastEnd?.track.userData.cursedPlaybackId)

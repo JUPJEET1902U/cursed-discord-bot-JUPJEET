@@ -3,6 +3,7 @@
 const { insertionIndex } = require("./fairQueue")
 const { SkipVotes } = require("./skipVotes")
 const { createHash } = require("node:crypto")
+const { arrayMove, searchTracks, startIdlePlayback, resetEmptyQueuePause } = require("./upstreamPlayback")
 
 // Only recognized provider URLs are forwarded to the audio node. Arbitrary
 // HTTP inputs and source prefixes are deliberately disabled.
@@ -39,7 +40,7 @@ function validatedQuery(raw) {
 }
 
 class MusicEngine {
-    constructor(manager, { maxTracks = 100, maxGuildSessions = 100, idleMs = 120000, log = console, getSettings = () => ({}), resolveQuery = validatedQuery, ready = () => manager.useable } = {}) {
+    constructor(manager, { maxTracks = 100, maxGuildSessions = 100, idleMs = 120000, log = console, getSettings = () => ({}), resolveQuery = validatedQuery, ready = () => manager.useable, preferredSearch = "scsearch" } = {}) {
         this.manager = manager
         this.maxTracks = maxTracks
         this.maxGuildSessions = maxGuildSessions
@@ -48,6 +49,7 @@ class MusicEngine {
         this.getSettings = getSettings
         this.resolveQuery = resolveQuery
         this.ready = ready
+        this.preferredSearch = preferredSearch
         this.sessions = new Map()
         this.pending = new Map()
         this.pendingCount = new Map()
@@ -56,7 +58,7 @@ class MusicEngine {
             const session = this.sessions.get(player.guildId)
             if (session) { session.votes.reset(); clearTimeout(session.timer) }
         })
-        manager.on("queueEnd", player => this.scheduleIdle(player))
+        manager.on("queueEnd", player => { resetEmptyQueuePause(player); this.scheduleIdle(player) })
         manager.on("playerDestroy", player => this.release(player.guildId, player))
         manager.on("trackError", () => log.warn("Music track failed; Lavalink will advance the queue"))
         manager.on("trackStuck", () => log.warn("Music track stalled; Lavalink will advance the queue"))
@@ -142,7 +144,7 @@ class MusicEngine {
                 let candidates = []
                 for (let offset = 0; offset < inputs.length; offset += 4) {
                     const batch = await Promise.all(inputs.slice(offset, offset + 4).map(async ({ originalQuery, ...searchInput }) => {
-                        const result = await player.search(searchInput, { id: requesterId })
+                        const result = await searchTracks(player, searchInput, { id: requesterId }, this.preferredSearch)
                         const tracks = result.loadType === "playlist" ? result.tracks : result.tracks.slice(0, 1)
                         if (originalQuery) for (const track of tracks) markDirectTrack(track, originalQuery)
                         if (!tracks.length) throw new Error("No playable tracks found.")
@@ -173,7 +175,7 @@ class MusicEngine {
                     const index = settings.fairQueue === false ? player.queue.tracks.length : insertionIndex(player.queue.tracks.map(item => ({ requesterId: item.requester.id })), { requesterId })
                     await player.queue.add(track, index)
                 }
-                if (!player.playing && !player.paused && !player.queue.current) await player.play()
+                await startIdlePlayback(player)
                 return { added: candidates.length, title: candidates[0].info.title }
             } catch (err) {
                 if (created) { await player.destroy("play failed").catch(() => {}); this.release(guildId, player) }
@@ -186,7 +188,7 @@ class MusicEngine {
         const node = this.manager.nodeManager.leastUsedNodes()[0]
         if (!this.ready() || !node?.connected) throw new Error("Music audio node is unavailable.")
         const { originalQuery, ...input } = this.resolveQuery(query)
-        const tracks = (await node.search(input, { id: requesterId })).tracks.slice(0, 5)
+        const tracks = (await searchTracks(node, input, { id: requesterId }, this.preferredSearch)).tracks.slice(0, 5)
         if (originalQuery) for (const track of tracks) markDirectTrack(track, originalQuery)
         return tracks
     }
@@ -207,7 +209,13 @@ class MusicEngine {
             let player = this.manager.getPlayer(guildId)
             if (player) {
                 if (player.voiceChannelId !== voiceChannelId) throw new Error("Join the bot's voice channel first.")
-                return "Already joined."
+                if (player.connected) return "Already joined."
+                await player.connect()
+                const deadline = Date.now() + 15000
+                while (!player.connected && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 250))
+                if (!player.connected) throw new Error("Discord voice did not reconnect.")
+                if (!player.queue.current) this.scheduleIdle(player)
+                return "Reconnected to voice channel."
             }
             if (this.sessions.size >= this.maxGuildSessions) throw new Error("Music player capacity reached.")
             player = this.manager.createPlayer({ guildId, voiceChannelId, textChannelId, selfDeaf: true, volume: this.getSettings(guildId).defaultVolume ?? 50 })
@@ -273,9 +281,7 @@ class MusicEngine {
                 case "move": {
                     if (!Array.isArray(value) || value.length !== 2 || value.some(i => !Number.isInteger(i) || i < 1 || i > player.queue.tracks.length)) throw new Error("Invalid queue positions.")
                     const [from, to] = value
-                    const reordered = [...player.queue.tracks]
-                    const [track] = reordered.splice(from - 1, 1)
-                    reordered.splice(to - 1, 0, track)
+                    const reordered = arrayMove(player.queue.tracks, from - 1, to - 1)
                     await player.queue.splice(0, player.queue.tracks.length, reordered); break
                 }
                 case "forward": case "rewind": case "replay": {

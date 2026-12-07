@@ -3,6 +3,7 @@ const { test } = require("node:test")
 const assert = require("node:assert/strict")
 const { EventEmitter } = require("node:events")
 const { MusicEngine, validatedQuery } = require("../music/engine")
+const { arrayMove, searchTracks, formatTime, startIdlePlayback, resetEmptyQueuePause } = require("../music/upstreamPlayback")
 
 function setup(options = {}) {
     const manager = new EventEmitter()
@@ -13,10 +14,10 @@ function setup(options = {}) {
     manager.nodeManager = { nodes: new Map() }
     manager.createPlayer = ({ guildId, voiceChannelId }) => {
         const queue = { current: null, tracks: [], previous: [], async add(track, index) { this.tracks.splice(index ?? this.tracks.length, 0, track) },
-            async splice(i, n) { return this.tracks.splice(i, n) }, async shuffle() { this.tracks.reverse() } }
+            async splice(i, n, items = []) { return this.tracks.splice(i, n, ...items) }, async shuffle() { this.tracks.reverse() } }
         const player = { guildId, voiceChannelId, queue, connected: false, playing: false, paused: false,
             async search({ query }, requester) { return { loadType: "search", tracks: query === "missing" ? [] : [{ encoded: query, info: { title: query, identifier: query, sourceName: "soundcloud", duration: 10000, isSeekable: true }, requester }] } },
-            async connect() { this.connected = true }, async play() { queue.current = queue.tracks.shift(); this.playing = true; manager.emit("trackStart", this) },
+            async connect() { this.connected = true }, async play(options = {}) { queue.current = queue.tracks.shift(); this.playing = true; if(options.paused === false)this.paused=false; manager.emit("trackStart", this) },
             async skip() { this.playing = false; queue.current = null; if (queue.tracks.length) await this.play(); else manager.emit("queueEnd", this) },
             async destroy() { players.delete(guildId); manager.emit("playerDestroy", this) }, async pause() { this.paused = true }, async resume() { this.paused = false },
             async setVolume(value) { this.volume = value } }
@@ -128,4 +129,40 @@ test("player and pending command capacity are bounded and empty voice channels a
     engine.checkVoiceEmpty(players.get("1"),()=>false)
     await new Promise(r=>setTimeout(r,25));assert.equal(players.size,0)
     await engine.close();assert.equal(engine.pendingCount.size,0)
+})
+
+test("Tomato source dispatch selects enabled providers and loads links independently of text-search support", async()=>{
+    const calls=[]
+    const target={info:{sourceManagers:["youtube"]},async search(input){calls.push(input);return {loadType:"search",tracks:[{}]}}}
+    await searchTracks(target,validatedQuery("song"),{id:"1"})
+    await searchTracks(target,validatedQuery("https://www.youtube.com/watch?v=abcdefghijk"),{id:"1"})
+    assert.deepEqual(calls.map(c=>c.source),["ytsearch","link"])
+    target.info.sourceManagers=["soundcloud","youtube"]
+    target.search=async input=>{calls.push(input);return {loadType:"search",tracks:input.source==="scsearch"?[]:[{}]}}
+    await searchTracks(target,validatedQuery("song"),{id:"1"})
+    assert.deepEqual(calls.slice(-2).map(c=>c.source),["scsearch","ytsearch"])
+    target.info.sourceManagers=[]
+    await assert.rejects(searchTracks(target,validatedQuery("song"),{id:"1"}),/No supported text-search/)
+})
+
+test("Tomato idle-start and JMusicBot queue-end reset recover stale pause while preserving an active paused track",async()=>{
+    const {engine,manager,players}=setup()
+    await engine.join({guildId:"1",voiceChannelId:"3",textChannelId:"4"})
+    const player=players.get("1");player.paused=true;player.playing=true
+    await play(engine,"1","10","first")
+    assert.equal(player.queue.current.info.title,"first");assert.equal(player.paused,false)
+    await engine.action("1","3","pause")
+    await play(engine,"1","10","second")
+    assert.equal(player.queue.current.info.title,"first");assert.equal(player.paused,true)
+    player.queue.current=null;player.queue.tracks=[];player.playing=false;manager.emit("queueEnd",player)
+    assert.equal(player.paused,false)
+    player.connected=false
+    assert.equal(await engine.join({guildId:"1",voiceChannelId:"3",textChannelId:"4"}),"Reconnected to voice channel.")
+    await engine.close()
+})
+
+test("original queue movement and JMusicBot long-duration formatting are preserved",()=>{
+    const initial=["a","b","c"];assert.deepEqual(arrayMove(initial,0,2),["b","c","a"]);assert.deepEqual(initial,["a","b","c"])
+    assert.deepEqual(arrayMove(initial,-1,0),["c","a","b"])
+    assert.equal(formatTime(90061000),"25:01:01");assert.equal(formatTime(500),"00:01");assert.equal(formatTime(0,true),"LIVE")
 })

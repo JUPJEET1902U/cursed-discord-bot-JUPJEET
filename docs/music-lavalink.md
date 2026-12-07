@@ -30,6 +30,8 @@ logging:
 
 The checked-in `deploy/lavalink/compose.yml` binds the test node to loopback. Supply `LAVALINK_PASSWORD` using your isolated configuration and run `docker compose -f deploy/lavalink/compose.yml up` locally. `deploy/lavalink/Dockerfile` can be used in a separate, private Railway test service with that directory as its build context. Do not create or deploy a service until infrastructure and provider permissions are approved. For a private container service, the bot connects to its assigned internal hostname and port; do not expose the Lavalink service publicly. Configure sufficient RAM, CPU and Discord voice egress for the expected active player count. The runtime restores sessions for transient transport outages and attempts in-memory player recovery when a node restarts; the queue is not durably persisted across a bot process restart (personal saved playlists and configuration are).
 
+Phase 1.1: for an approved isolated Railway environment set `LAVALINK_BIND_ADDRESS=::` on the Lavalink service if private networking is IPv6-only, and set `CURSED_REQUIRE_MUSIC_READY=true` on the separate staging bot so `/health` reports unavailable until the node is ready. The health response contains no node hostname, passwords or tokens. Do not copy production bot or Mongo variables into staging. `MUSIC_SEARCH_PROVIDER=soundcloud` (default) or `youtube` chooses the preferred text-search source; the engine selects only a manager actually advertised by the node. Recognized URLs are loaded as links independently of the selected search provider.
+
 ## Audio sources, permissions and limitations
 
 | Source | Implementation | Configuration |

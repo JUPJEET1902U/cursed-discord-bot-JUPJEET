@@ -7,16 +7,30 @@ const { randomUUID } = require("node:crypto")
 // so a delayed/duplicate frame cannot advance a different track. This is an
 // intentionally narrow compatibility adapter, covered by the real-client
 // loopback test. No package files or global prototypes are modified.
-function installEventGuard(node) {
+function installEventGuard(node, getPlayer = () => null) {
     if (typeof node.updatePlayer !== "function" || typeof node.handleEvent !== "function") throw new Error("Unsupported Lavalink event API")
     const active = new Map()
     const originalUpdate = node.updatePlayer.bind(node), originalEvent = node.handleEvent.bind(node)
     const types = new Set(["TrackStartEvent", "TrackEndEvent", "TrackStuckEvent", "TrackExceptionEvent"])
     node.updatePlayer = async data => {
         const track = data.playerOptions?.track
-        if (!track || !track.encoded) return originalUpdate(data)
+        if (!track || !track.encoded) {
+            const state = active.get(data.guildId)
+            if (!state || typeof data.playerOptions?.paused !== "boolean") return originalUpdate(data)
+            // A TrackStart frame can arrive after a pause request. Preserve the
+            // latest requested pause state rather than letting the delayed frame
+            // overwrite it in the client. Revert the marker if REST rejects.
+            const previous = state.desiredPaused, revision = Symbol("pause-update")
+            state.desiredPaused = data.playerOptions.paused
+            state.pauseRevision = revision
+            try { return await originalUpdate(data) }
+            catch(error) {
+                if (active.get(data.guildId) === state && state.pauseRevision === revision) state.desiredPaused = previous
+                throw error
+            }
+        }
         const previous = active.get(data.guildId)
-        const next = { id: randomUUID(), encoded: track.encoded, seen: new Set() }
+        const next = { id: randomUUID(), encoded: track.encoded, seen: new Set(), desiredPaused: data.playerOptions.paused === true }
         active.set(data.guildId, next)
         const payload = { ...data, playerOptions: { ...data.playerOptions, track: { ...track, userData: { ...track.userData, cursedPlaybackId: next.id } } } }
         try { return await originalUpdate(payload) }
@@ -34,7 +48,12 @@ function installEventGuard(node) {
             if (state.seen.has(payload.type)) return
             state.seen.add(payload.type)
         }
-        return originalEvent(payload)
+        const result = await originalEvent(payload)
+        if (state && payload.type === "TrackStartEvent" && active.get(payload.guildId) === state && state.desiredPaused) {
+            const player = getPlayer(payload.guildId)
+            if (player) { player.paused = true; player.playing = false }
+        }
+        return result
     }
     return guildId => active.delete(guildId)
 }

@@ -18,7 +18,7 @@ const { createDashboardCustomRolesRouter } = require("./api/dashboardCustomRoles
 const { createDashboardMusicRouter } = require("./api/dashboardMusic")
 const { startBirthdayScheduler, stopBirthdayScheduler } = require("./utils/birthdays")
 const mongoose = require("mongoose")
-const { readiness } = require("./utils/readiness")
+const { readiness, audioReadiness } = require("./utils/readiness")
 const { createPaymentJournal } = require("./utils/paymentJournal")
 const paymentJournal = createPaymentJournal({ collection: () => {
     if (mongoose.connection.readyState !== 1) throw new Error("Payment persistence unavailable")
@@ -295,7 +295,9 @@ function startWebhookServer() {
     app.get("/health", (_req, res) => {
         res.set("Cache-Control", "no-store")
         const state = readiness({ botReady: discordClient?.isReady() ?? false, mongoReady: mongoose.connection.readyState === 1, mongoRequired: Boolean(process.env.MONGO_URI || process.env.RAILWAY_ENVIRONMENT_ID || process.env.NODE_ENV === "production"), draining })
-        const payload = { status: state.ready ? "ok" : "unavailable", bot: state.bot, database: state.database, timestamp: new Date().toISOString() }
+        const audio = audioReadiness({ enabled: process.env.CURSED_MUSIC_ENABLED === "true", required: process.env.CURSED_REQUIRE_MUSIC_READY === "true", engineReady: discordClient?.cursedMusic?.engine?.ready() })
+        const ready = state.ready && audio.ready
+        const payload = { status: ready ? "ok" : "unavailable", bot: state.bot, database: state.database, music: audio.music, timestamp: new Date().toISOString() }
         if (process.env.NODE_ENV !== "production") {
             payload.guilds = discordClient?.guilds.cache.size ?? 0
             payload.uptime = Math.floor(process.uptime())
@@ -304,7 +306,7 @@ function startWebhookServer() {
                 heapTotal: process.memoryUsage().heapTotal,
             }
         }
-        return res.status(state.ready ? 200 : 503).json(payload)
+        return res.status(ready ? 200 : 503).json(payload)
     })
 
     app.use(["/api/dashboard", "/webhook"], (_req, res, next) => draining ? res.status(503).json({ error: "Service is shutting down." }) : next())

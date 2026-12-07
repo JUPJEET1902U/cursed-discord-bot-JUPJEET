@@ -6,6 +6,7 @@ const { settingsFrom } = require("./settings")
 const { getGuildConfig } = require("../utils/serverConfig")
 const { mutate } = require("./library")
 const { installEventGuard } = require("./eventGuard")
+const { searchTracks } = require("./upstreamPlayback")
 
 function compatibleNode(node) {
     const version = node.info?.version
@@ -17,6 +18,7 @@ function createMusic(client, env, log) {
     const { LavalinkManager } = require("lavalink-client")
     const port = Number(env.LAVALINK_PORT || 2333)
     const maxGuildSessions = Number(env.MUSIC_MAX_GUILD_SESSIONS || 100)
+    const preferredSearch = env.MUSIC_SEARCH_PROVIDER === "youtube" ? "ytsearch" : "scsearch"
     if (!env.LAVALINK_HOST || !env.LAVALINK_PASSWORD || !Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid Lavalink configuration")
     if (!Number.isInteger(maxGuildSessions) || maxGuildSessions < 1 || maxGuildSessions > 1000) throw new Error("Invalid music player capacity")
     const getSettings = guildId => settingsFrom(getGuildConfig(guildId).music)
@@ -39,7 +41,7 @@ function createMusic(client, env, log) {
             const channel = client.guilds.cache.get(player.guildId)?.channels.cache.get(player.voiceChannelId)
             if (!channel?.members?.some(member => !member.user.bot && !member.voice.deaf)) return
             try {
-                const result = await player.search({ query: String(track.info.author).replace(/[^\p{L}\p{N} ]/gu, " ").slice(0, 100), source: "scsearch" }, track.requester)
+                const result = await searchTracks(player, { query: String(track.info.author).replace(/[^\p{L}\p{N} ]/gu, " ").slice(0, 100) }, track.requester, preferredSearch)
                 const seen = new Set([track, ...player.queue.previous].map(t => t.info.identifier))
                 const next = result.tracks.find(t => !seen.has(t.info.identifier))
                 if (next && !player.queue.tracks.length && !player.queue.current && getSettings(player.guildId).autoplay) await player.queue.add(next)
@@ -49,7 +51,7 @@ function createMusic(client, env, log) {
         linksWhitelist: [/^https:\/\/(?:www\.youtube\.com\/|youtu\.be\/|soundcloud\.com\/|open\.spotify\.com\/|music\.apple\.com\/)/i, ...(relay ? [new RegExp(`^${relay.base.origin.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/internal/music-stream/(?:radio|direct):[a-z0-9-]{1,32}/[a-f0-9]{64}$`)] : [])],
     })
     const guards = new WeakMap()
-    const guardNode = node => { if(!guards.has(node)) guards.set(node,installEventGuard(node)); return node }
+    const guardNode = node => { if(!guards.has(node)) guards.set(node,installEventGuard(node, guildId => manager.getPlayer(guildId))); return node }
     for (const node of manager.nodeManager.nodes.values()) guardNode(node)
     manager.on("playerDestroy", player => guards.get(player.node)?.(player.guildId))
     manager.nodeManager.on("error", () => log.warn("Music audio node error"))
@@ -59,7 +61,7 @@ function createMusic(client, env, log) {
     })
     manager.nodeManager.on("disconnect", () => log.warn("Music audio node disconnected"))
     manager.nodeManager.on("reconnecting", () => log.info("Music audio node reconnecting"))
-    const engine = new MusicEngine(manager, { log, getSettings, resolveQuery, maxGuildSessions, ready: () => manager.useable && [...manager.nodeManager.nodes.values()].some(node => node.connected && node.sessionId && compatibleNode(node)) })
+    const engine = new MusicEngine(manager, { log, getSettings, resolveQuery, maxGuildSessions, preferredSearch, ready: () => manager.useable && [...manager.nodeManager.nodes.values()].some(node => node.connected && node.sessionId && compatibleNode(node)) })
     let closing = false, retryTimer
     manager.nodeManager.on("destroy", () => {
         if (closing || retryTimer) return
