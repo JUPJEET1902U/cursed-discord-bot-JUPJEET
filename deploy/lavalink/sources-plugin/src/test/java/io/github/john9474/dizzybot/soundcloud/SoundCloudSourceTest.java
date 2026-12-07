@@ -111,6 +111,23 @@ class SoundCloudSourceTest {
   }
 
   private static SoundCloudSource sourceWithTrack(String sharing, String protocol) {
+    return sourceWithTrack(sharing, protocol, true);
+  }
+
+  @Test
+  void explicitLinkDoesNotSubstituteWhenCrossProviderFallbackIsDisabled() {
+    var manager = new DefaultAudioPlayerManager();
+    var source = sourceWithTrack("public", "cbc-encrypted-hls", false);
+    try {
+      assertThrows(AacFormatHandler.UnsupportedFormat.class,
+          () -> source.loadItem(manager, new AudioReference(TRACK_URL, null)));
+    } finally {
+      source.shutdown();
+      manager.shutdown();
+    }
+  }
+
+  private static SoundCloudSource sourceWithTrack(String sharing, String protocol, boolean fallback) {
     return new SoundCloudSource(
         true,
         true,
@@ -134,7 +151,7 @@ class SoundCloudSourceTest {
                 }
                 """
                     .formatted(sharing, TRACK_URL, protocol)),
-        new AacFormatHandler());
+        new AacFormatHandler(), fallback);
   }
 
   static AudioTrackInfo info(String identifier) {
