@@ -1,0 +1,11 @@
+services:
+  lavalink:
+    build: .
+    environment:
+      LAVALINK_PASSWORD: ${LAVALINK_PASSWORD:?Set a strong isolated test password}
+      LAVALINK_HTTP_SOURCE: ${LAVALINK_HTTP_SOURCE:-false}
+      JAVA_TOOL_OPTIONS: ${LAVALINK_JAVA_OPTIONS:--Xmx512m}
+    volumes:
+      - ./application.yml:/opt/Lavalink/application.yml:ro
+    ports:
+      - "127.0.0.1:2333:2333"

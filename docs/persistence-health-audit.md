@@ -33,10 +33,10 @@ This means the repository has multiple defensive connection callers but one phys
 | `PremiumSettings` | `premiumSettings` | unique key `global` | `paymentSettingsCache`, `pendingSettingsWrite` | `premiumData.json` |
 | `PremiumCode` | `premiumCodes` | unique `code`; deleted index | `codeCache`, `pendingCodeWrites` | `premiumCodes.json` |
 | `PremiumGuildAccount` | `premiumGuildAccounts` | unique `guildId`; active/expiry indexes | `guildCache`, `pendingGuildWrites` | `serverPremiumData.json` |
-| `BirthdayEntry` | `birthdayEntries` | unique `(guildId,userId)`; guild/date indexes | entry cache, tombstones and pending entry mutations | `birthdayData.json` |
+| `BirthdayEntry` | `birthdayEntries` | unique (`guildId,userId`); guild/date indexes | entry cache, tombstones and pending entry mutations | `birthdayData.json` |
 | `BirthdayGuildConfig` | `birthdayGuildConfigs` | unique `guildId` | config cache and pending config writes | `birthdayData.json` |
 | `BirthdayDmDelivery` | `birthdayDmDeliveries` | unique `deliveryKey` | active/released sets and pending delivery writes | `birthdayData.json` |
-| `RoastLeaderboardEntry` | `roast_leaderboard` | unique exact `targetName`; stable `order` | count/order caches and pending atomic increments | `roast_counts.json` |
+| `RoastLeaderboardEntry` | `roast_leaderboard` | unique exact `targetName`; stable `order` | count/order caches and `pendingIncrements` for atomic increments | `roast_counts.json` |
 
 All listed JSON files are read-only import sources. Existing MongoDB documents win through `$setOnInsert`.
 
@@ -94,7 +94,7 @@ Security incidents, lockdown state, quarantine state, moderation cases/evidence 
 
 All startup promise chains have catches or internal error handling. `index.js` also logs `unhandledRejection` and `uncaughtException` without changing command responses.
 
-## Startup-race findings
+## startup-race findings
 
 ### Protected patterns
 

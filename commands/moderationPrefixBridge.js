@@ -239,6 +239,9 @@ async function parsePrefixInvocation(message, canonicalContent, prefix) {
     }
 
     if (commandName === "history") {
+        // With music enabled, the no-argument form is personal listening history.
+        // Moderation history with a target remains unchanged.
+        if (!args.length && message.client?.cursedMusic) return null
         const user = await resolveUser(message, args[0])
         const limit = args[1] ? parseInteger(args[1], 1, 20) : null
         if (!user || (args[1] && limit === null)) return makeFailure(prefix, "history @user [1-20]")

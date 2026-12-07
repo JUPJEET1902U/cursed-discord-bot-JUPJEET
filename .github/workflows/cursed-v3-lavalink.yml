@@ -1,0 +1,54 @@
+name: CURSED V3 Lavalink plugin CI
+on:
+  push:
+    branches: [cursed-v3]
+    paths: ['deploy/lavalink/**', '.github/workflows/cursed-v3-lavalink.yml']
+  workflow_dispatch:
+    inputs:
+      authorized_soundcloud_url:
+        description: 'Optional public AAC track authorized for the decoder test (90+ seconds)'
+        type: string
+        required: false
+permissions:
+  contents: read
+jobs:
+  plugin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: mvn -B -ntp -f deploy/lavalink/sources-plugin/pom.xml verify
+      - name: Authorized live audio decoder test
+        if: inputs.authorized_soundcloud_url != ''
+        env:
+          AUTHORIZED_URL: ${{ inputs.authorized_soundcloud_url }}
+        run: |
+          [[ "$AUTHORIZED_URL" =~ ^https://soundcloud\.com/[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+/?$ ]]
+          mvn -B -ntp -f deploy/lavalink/sources-plugin/pom.xml -Ddizzybot.live=true "-Ddizzybot.liveUrl=$AUTHORIZED_URL" -Dtest=LivePlaybackTest test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cursed-soundcloud-plugin-and-source
+          path: |
+            deploy/lavalink/sources-plugin/target/dizzybot-sources.jar
+            deploy/lavalink/sources-plugin/src
+            deploy/lavalink/sources-plugin/pom.xml
+            deploy/lavalink/sources-plugin/LICENSE
+            deploy/lavalink/sources-plugin/README.md
+      - run: docker build -t cursed-audio-test deploy/lavalink
+      - name: Verify runtime registration and source restrictions
+        run: |
+          docker run -d --name cursed-audio-test -p 127.0.0.1:2333:2333 -e LAVALINK_PASSWORD=ci-only-password cursed-audio-test
+          for i in {1..60}; do
+            if curl --fail --silent -H 'Authorization: ci-only-password' http://127.0.0.1:2333/v4/info > /tmp/info.json; then break; fi
+            sleep 2
+          done
+          jq -e '.version.semver == "4.2.2" and ([.sourceManagers[] | select(. == "soundcloud")] | length) == 1 and ([.sourceManagers[] | select(. == "http" or . == "local")] | length) == 0 and any(.plugins[]; .name == "dizzybot-sources")' /tmp/info.json
+      - name: Runtime logs on failure
+        if: failure()
+        run: docker logs cursed-audio-test || true

@@ -65,12 +65,14 @@ test("context ordering and guild-user isolation remain unchanged", () => {
     assert.match(memorySource, /return limit === 0 \? \[\] : history\.slice\(-limit\)/)
 })
 
-test("clear and cleanup operations persist MongoDB deletions", () => {
+test("clear and cleanup operations persist MongoDB tombstones so legacy imports cannot restore cleared data", () => {
     assert.match(memorySource, /const key = memKey\(guildId, userId\)/)
     assert.match(memorySource, /delete memoryCache\[key\]/)
     assert.match(memorySource, /pendingWrites\.set\(key, DELETE_MEMORY\)/)
     assert.match(memorySource, /knownSnapshots\.delete\(key\)/)
-    assert.match(memorySource, /deleteOne:\s*\{\s*filter:\s*\{ memoryKey \}\s*\}/)
+    assert.match(memorySource, /messages: messages === DELETE_MEMORY \? \[\] : clone\(messages\)/)
+    assert.doesNotMatch(memorySource, /deleteOne:\s*\{\s*filter:\s*\{ memoryKey \}\s*\}/)
+    assert.match(memorySource, /empty MongoDB history is a tombstone/i)
     assert.match(memorySource, /if \(!Array\.isArray\(mem\[key\]\) \|\| mem\[key\]\.length === 0\)/)
 })
 

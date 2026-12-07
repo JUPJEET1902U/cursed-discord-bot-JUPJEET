@@ -1,6 +1,7 @@
 const { COMMAND_REGISTRY } = require("./helpGenerator")
 
 const CONTROL_MODULES = [
+    { key: "music", label: "Music", description: "Voice playback and music commands." },
     { key: "premium", label: "Premium", description: "Premium status, verification, and supporter commands." },
     { key: "fun", label: "AI Fun", description: "Roasts, stories, fortunes, trivia, challenges, and roleplay." },
     { key: "shop", label: "Shop", description: "Shop browsing and purchases." },

@@ -72,7 +72,7 @@ The command still records a roast only after AI generation succeeds. It still pa
 
 The `!leaderboard` command remains responsible for:
 
-- showing only the first ten rows;
+- showing only the top ten rows;
 - using the existing medals;
 - retaining the existing singular/plural wording;
 - retaining the existing empty-leaderboard message.

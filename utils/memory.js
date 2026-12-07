@@ -198,6 +198,7 @@ async function initializeMemoryStore() {
                     memoryCache[key] = mongoMessages
                     updateSnapshot(key, mongoMessages)
                 } else {
+                    // An empty MongoDB history is a tombstone: do not resurrect a legacy import.
                     delete memoryCache[key]
                     deleteSnapshot(key)
                 }
@@ -279,22 +280,13 @@ async function flushMemory() {
 
             try {
                 await ShortTermMemory.bulkWrite(
-                    batch.map(([memoryKey, messages]) => (
-                        messages === DELETE_MEMORY
-                            ? { deleteOne: { filter: { memoryKey } } }
-                            : {
-                                updateOne: {
-                                    filter: { memoryKey },
-                                    update: {
-                                        $set: {
-                                            memoryKey,
-                                            messages: clone(messages),
-                                        },
-                                    },
-                                    upsert: true,
-                                },
-                            }
-                    )),
+                    batch.map(([memoryKey, messages]) => ({
+                        updateOne: {
+                            filter: { memoryKey },
+                            update: { $set: { memoryKey, messages: messages === DELETE_MEMORY ? [] : clone(messages) } },
+                            upsert: true,
+                        },
+                    })),
                     { ordered: false }
                 )
             } catch (err) {
