@@ -3,7 +3,7 @@
 const { SlashCommandBuilder, PermissionFlagsBits, ChannelType, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require("discord.js")
 const { isModuleEnabled, isCommandEnabled } = require("../utils/dashboardControl")
 const { getServerConfig, updateGuildConfigAndWait, isChannelAllowed } = require("../utils/serverConfig")
-const { settingsFrom } = require("../music/settings")
+const { settingsFrom, validateGuildSettings, parseSettingValue, defaults } = require("../music/settings")
 const library = require("../music/library")
 const { publicTrack, queueRevision } = require("../music/engine")
 const log = require("../utils/logger").child("Music")
@@ -19,6 +19,7 @@ const descriptions = {
     rotation: "Toggle rotation", resetfilters: "Reset audio filters", bassboost: "Apply bass boost", equalizer: "Set an equalizer band",
     "247": "Toggle staying in the voice channel when idle", fairqueue: "Toggle fair queue insertion", autoplay: "Toggle related-track autoplay", movechannel: "Move the player to your voice channel",
     playlist: "Manage your personal playlists", savequeue: "Save the current queue to a playlist", favorites: "View or save favorite tracks", history: "View your personal listening history",
+    musicsettings: "View or change server music settings",
 }
 const commands = Object.entries(descriptions).map(([name, description]) => {
     // /history belongs to moderation already. Do not replace a deployed command.
@@ -40,12 +41,19 @@ const commands = Object.entries(descriptions).map(([name, description]) => {
     }
     if (name === "savequeue") command.addStringOption(o => o.setName("name").setDescription("New playlist name").setRequired(true).setMaxLength(30))
     if (name === "favorites") command.addStringOption(o => o.setName("action").setDescription("Show favorites or add a track").addChoices({name:"list",value:"list"},{name:"add",value:"add"})).addStringOption(o => o.setName("query").setDescription("Track URL or query; omit to save the current track").setMaxLength(400))
+    if (name === "musicsettings") {
+        command.setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+        command.addSubcommand(sub=>sub.setName("view").setDescription("View server music configuration"))
+        command.addSubcommand(sub=>sub.setName("set").setDescription("Change a server music setting")
+            .addStringOption(o=>o.setName("setting").setDescription("Setting to change").setRequired(true).addChoices(...Object.keys(defaults).map(key=>({name:key,value:key}))))
+            .addStringOption(o=>o.setName("value").setDescription("Value, ID, on/off, or comma-separated IDs/commands").setRequired(true).setMaxLength(1200)))
+    }
     return command
 })
 const aliases = { p: "play", np: "nowplaying", q: "queue", leave: "disconnect", musichistory: "history" }
 if (process.env.CURSED_MUSIC_ENABLED === "true") {
     const { COMMAND_REGISTRY } = require("../utils/helpGenerator")
-    const usage = { play: "<query or URL>", search: "<query>", volume: "<0–100>", seek: "<seconds>", forward: "<seconds>", rewind: "<seconds>", remove: "<track number>", move: "<from> <to>", loop: "<off|track|queue>", equalizer: "<band> <gain>", playlist: "<create|add|remove|delete|list|play> [name] [query/index]", savequeue: "<name>", favorites: "[list|add] [query]", "247": "<on|off>", fairqueue: "<on|off>", autoplay: "<on|off>" }
+    const usage = { play: "<query or URL>", search: "<query>", volume: "<0–100>", seek: "<seconds>", forward: "<seconds>", rewind: "<seconds>", remove: "<track number>", move: "<from> <to>", loop: "<off|track|queue>", equalizer: "<band> <gain>", playlist: "<create|add|remove|delete|list|play> [name] [query/index]", savequeue: "<name>", favorites: "[list|add] [query]", "247": "<on|off>", fairqueue: "<on|off>", autoplay: "<on|off>",musicsettings:"view | set <setting> <value>" }
     COMMAND_REGISTRY.music = { name: "Music", emoji: "🎵", color: 0x35415b, description: "Music playback, queue controls, filters and personal playlists.", commands: Object.entries(descriptions).map(([name, description]) => ({ name: `!${name}`, usage: `!${name}${usage[name] ? ` ${usage[name]}` : ""}`, description: `${description}. Also available as /${name === "history" ? "musichistory" : name}.`, examples: [], aliases: Object.keys(aliases).filter(alias => aliases[alias] === name), cooldown: "2s", permissions: ["Voice channel membership or personal library access; some controls require DJ or Manage Server"] })) }
 }
 const recent = new Map()
@@ -74,7 +82,7 @@ function authorize(context, name, { voice = true, control = false } = {}, config
     const manager = member.permissions.has(PermissionFlagsBits.ManageGuild)
     const dj = manager || Boolean(settings.djRoleId && member.roles.cache.has(settings.djRoleId))
     if ((settings.djOnly || settings.djOnlyCommands.includes(name)) && !dj) throw new MusicAccessError("This server requires the DJ role for this music command.")
-    if (settings.requestChannelId && settings.requestChannelId !== context.channelId) throw new MusicAccessError("Use the configured music request channel.")
+    if (name !== "musicsettings" && settings.requestChannelId && settings.requestChannelId !== context.channelId) throw new MusicAccessError("Use the configured music request channel.")
     if (context.channelId && !isChannelAllowed(guild.id, context.channelId)) throw new MusicAccessError("Music commands are not allowed in this channel.")
     const player = engine.manager.getPlayer(guild.id), channel = member.voice?.channel
     if (voice) {
@@ -111,17 +119,33 @@ async function execute(context, name, value) {
     if (!Object.hasOwn(descriptions, name)) throw new MusicAccessError("Unknown music command.", 422)
     const toggles = ["247", "fairqueue", "autoplay"]
     const personal = ["playlist", "favorites", "history"].includes(name) && !(name === "playlist" && value?.op === "play") && !(name === "favorites" && value?.op === "add" && !value?.query)
-    const voice = !personal && !toggles.includes(name)
-    const control = !["play", "join", "search", "queue", "nowplaying", "playlist", "favorites", "savequeue", "history", ...toggles].includes(name)
+    const voice = !personal && !toggles.includes(name) && name !== "musicsettings"
+    const control = !["play", "join", "search", "queue", "nowplaying", "playlist", "favorites", "savequeue", "history", "musicsettings", ...toggles].includes(name)
     const { guild, engine, settings, member, manager, player, channel } = authorize(context, name, { voice, control })
     const guard = () => { const current = authorize(context, name, { voice, control }); if (voice && current.channel.id !== channel.id) throw new MusicAccessError("Voice channel changed; try again."); if (context.expectedQueue && context.expectedQueue !== queueRevision(current.player)) throw new MusicAccessError("Queue changed; refresh and try again.", 409) }
     if (!cooldown(guild.id, member.id)) throw new MusicAccessError("Wait a moment before using another music command.", 429)
     log.debug(`Music command: ${name}`, { guildId: guild.id, userId: member.id })
+    if (name === "musicsettings") {
+        if (!manager) throw new MusicAccessError("Manage Server is required to change music settings.")
+        if (value?.op === "view") return Object.entries(settings).map(([key,v])=>`${key}: ${Array.isArray(v)?v.join(", ")||"none":v??"none"}`).join("\n").slice(0,1900)
+        if (value?.op !== "set") throw new MusicAccessError("Use musicsettings view or set <setting> <value>.",422)
+        await engine.run(guild.id, async()=>{
+            guard()
+            if (!authorize(context,name,{voice:false}).manager) throw new MusicAccessError("Manage Server is required.")
+            const latest=settingsFrom(getServerConfig(guild.id).config.music)
+            const next=validateGuildSettings(guild,latest,{[value.setting]:parseSettingValue(value.setting,value.raw)},Object.keys(descriptions))
+            await updateGuildConfigAndWait(guild.id,{music:next})
+            const current=engine.manager.getPlayer(guild.id)
+            if(current){if(current.volume>next.maxVolume)await current.setVolume(next.maxVolume);if(!current.playing&&!current.paused)engine.scheduleIdle(current)}
+        })
+        return "Music settings saved."
+    }
     if (toggles.includes(name)) {
         if (!manager || typeof value !== "boolean") throw new MusicAccessError("A server manager must specify on or off.")
         const key = name === "247" ? "stayConnected" : name === "autoplay" ? "autoplay" : "fairQueue"
         await engine.run(guild.id, async () => {
             guard()
+            if (!authorize(context,name,{voice:false}).manager) throw new MusicAccessError("Manage Server is required.")
             const latest = settingsFrom(getServerConfig(guild.id).config.music)
             await updateGuildConfigAndWait(guild.id, { music: { ...latest, [key]: value } })
             const current = engine.manager.getPlayer(guild.id)
@@ -185,7 +209,7 @@ async function handle(message) {
     if (!Object.hasOwn(descriptions, name)) return false
     const value = ["volume", "seek", "remove", "forward", "rewind"].includes(name) ? (args.length === 1 && /^\d+$/.test(args[0]) ? Number(args[0]) : NaN)
         : ["move", "equalizer"].includes(name) ? args.map(Number) : ["247", "fairqueue", "autoplay"].includes(name) ? (args[0] === "on" ? true : args[0] === "off" ? false : undefined)
-        : name === "playlist" ? { op: args[0], name: args[1], query: args.slice(2).join(" "), index: Number(args[2]) } : name === "favorites" ? { op: args[0] || "list", query: args.slice(1).join(" ") } : args.join(" ")
+        : name === "playlist" ? { op: args[0], name: args[1], query: args.slice(2).join(" "), index: Number(args[2]) } : name === "favorites" ? { op: args[0] || "list", query: args.slice(1).join(" ") } : name === "musicsettings" ? {op:args[0]||"view",setting:args[1],raw:args.slice(2).join(" ")} : args.join(" ")
     const result = await execute(message, name, value).catch(error => error instanceof MusicAccessError ? error.message : "Unable to complete the music request. Check the track, voice channel and audio node.")
     await message.reply(safeReply(result))
     return true
@@ -217,7 +241,8 @@ async function handleInteraction(interaction) {
     const value = ["play", "search"].includes(name) ? interaction.options.getString("query") : name === "loop" ? interaction.options.getString("mode") : ["volume", "seek", "remove", "forward", "rewind"].includes(name) ? interaction.options.getInteger("value")
         : name === "move" ? [interaction.options.getInteger("from"), interaction.options.getInteger("to")] : name === "equalizer" ? [interaction.options.getInteger("band"), interaction.options.getNumber("gain")] : ["247", "fairqueue", "autoplay"].includes(name) ? interaction.options.getBoolean("enabled")
         : name === "playlist" ? { op: interaction.options.getSubcommand(), name: interaction.options.getString("name"), query: interaction.options.getString("query"), index: interaction.options.getInteger("index") }
-        : name === "favorites" ? { op: interaction.options.getString("action") || "list", query: interaction.options.getString("query") } : name === "savequeue" ? interaction.options.getString("name") : undefined
+        : name === "favorites" ? { op: interaction.options.getString("action") || "list", query: interaction.options.getString("query") } : name === "savequeue" ? interaction.options.getString("name")
+        : name === "musicsettings" ? {op:interaction.options.getSubcommand(),setting:interaction.options.getString("setting"),raw:interaction.options.getString("value")} : undefined
     const result = await execute(interaction, name, value).catch(error => error instanceof MusicAccessError ? error.message : "Unable to complete the music request. Check the track, voice channel and audio node.")
     await interaction.editReply(safeReply(result))
     if (interaction.guildId) void require("../utils/activityTracker").trackDetailedCommand(interaction.guildId, interaction.user.id, interaction.channelId, interaction.channel?.type).catch(() => {})

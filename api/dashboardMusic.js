@@ -5,7 +5,7 @@ const crypto = require("node:crypto")
 const rateLimit = require("express-rate-limit")
 const { PermissionFlagsBits, ChannelType } = require("discord.js")
 const { getGuildConfig, updateGuildConfigAndWait } = require("../utils/serverConfig")
-const { settingsFrom, validateSettings, ID } = require("../music/settings")
+const { settingsFrom, validateGuildSettings: validateSettingsForGuild, ID } = require("../music/settings")
 const { execute, authorize, descriptions, MusicAccessError } = require("../commands/music")
 const { publicTrack } = require("../music/engine")
 const library = require("../music/library")
@@ -39,12 +39,7 @@ async function resolveActor(getClient, req) {
 }
 
 function validateGuildSettings(guild, current, raw) {
-    const next = validateSettings(raw, current)
-    if (next.djRoleId && (!guild.roles.cache.has(next.djRoleId) || next.djRoleId === guild.id)) throw new Error("DJ role must belong to this server and cannot be @everyone.")
-    if (next.requestChannelId && ![ChannelType.GuildText, ChannelType.GuildAnnouncement].includes(guild.channels.cache.get(next.requestChannelId)?.type)) throw new Error("Invalid music request channel.")
-    if (next.allowedVoiceChannelIds.some(id => guild.channels.cache.get(id)?.type !== ChannelType.GuildVoice)) throw new Error("Invalid allowed voice channel.")
-    if (next.djOnlyCommands.some(command => !Object.hasOwn(descriptions, command))) throw new Error("Invalid music command permission.")
-    return next
+    return validateSettingsForGuild(guild, current, raw, Object.keys(descriptions))
 }
 
 function createDashboardMusicRouter(getClient) {
@@ -78,7 +73,7 @@ function createDashboardMusicRouter(getClient) {
     }))
     router.post("/guilds/:guildId/music/action", write, authentication, route(async (context, req, res) => {
         const { action, value, queueRevision } = req.body || {}
-        if (typeof action !== "string" || !Object.hasOwn(descriptions, action) || ["nowplaying", "queue", "search", "history"].includes(action)) throw new MusicAccessError("Unknown music action.", 422)
+        if (typeof action !== "string" || !Object.hasOwn(descriptions, action) || ["nowplaying", "queue", "search", "history", "musicsettings"].includes(action)) throw new MusicAccessError("Unknown music action.", 422)
         if (["move", "remove"].includes(action)) {
             if (typeof queueRevision !== "string" || !/^[a-f0-9]{64}$/.test(queueRevision)) throw new MusicAccessError("Queue revision required.", 422)
             context.expectedQueue = queueRevision
@@ -89,6 +84,8 @@ function createDashboardMusicRouter(getClient) {
     router.put("/guilds/:guildId/music/settings", write, authentication, route(async (context, req, res) => {
         const { engine, guild } = context
         const next = await engine.run(guild.id, async () => {
+            const member = await guild.members.fetch({user:context.member.id,force:true}).catch(()=>null)
+            if(!member || !member.permissions.has(PermissionFlagsBits.ManageGuild)) throw new MusicAccessError("Manage Server is required.")
             const settings = validateGuildSettings(guild, settingsFrom(getGuildConfig(guild.id).music), req.body)
             await updateGuildConfigAndWait(guild.id, { music: settings })
             const player = engine.manager.getPlayer(guild.id)

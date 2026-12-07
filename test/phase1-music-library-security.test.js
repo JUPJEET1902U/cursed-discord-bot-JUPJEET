@@ -3,14 +3,16 @@ const { test } = require("node:test")
 const assert = require("node:assert/strict")
 const { PermissionFlagsBits, ChannelType, Collection } = require("discord.js")
 const { createLibrary, applyLibraryMutation, MAX_PLAYLISTS, MAX_TRACKS, MAX_HISTORY } = require("../music/library")
-const { settingsFrom, validateSettings } = require("../music/settings")
+const { settingsFrom, validateSettings, parseSettingValue } = require("../music/settings")
 const { authorize, nowPlaying, commands } = require("../commands/music")
-const { authentication, resolveActor, validateGuildSettings } = require("../api/dashboardMusic")
+const { authentication, resolveActor, validateGuildSettings, createDashboardMusicRouter } = require("../api/dashboardMusic")
 const { createDirectRelay, isPublicIPv4, parseSource } = require("../music/directRelay")
 const { publicTrack } = require("../music/engine")
 const { compatibleNode } = require("../music/runtime")
 const { EventEmitter } = require("node:events")
 const { PassThrough, Writable } = require("node:stream")
+const { once } = require("node:events")
+const express = require("express")
 const A="123456789012345678", B="223456789012345678", USER="323456789012345678", OTHER="423456789012345678", VOICE="523456789012345678", ROLE="623456789012345678", TEXT="723456789012345678"
 
 function fakeModel() {
@@ -95,6 +97,30 @@ test("settings are validated and role/channel references cannot cross servers",(
     assert.throws(()=>validateGuildSettings(guild,defaults,{allowedVoiceChannelIds:[B]}),/voice channel/)
     assert.throws(()=>validateSettings({maxVolume:101},defaults),/maxVolume/)
     assert.throws(()=>validateSettings({unknown:true},defaults),/Invalid/)
+    assert.equal(parseSettingValue("djRoleId",`<@&${ROLE}>`),ROLE)
+    assert.equal(parseSettingValue("requestChannelId","none"),null)
+    assert.equal(parseSettingValue("djOnly","on"),true)
+    assert.equal(parseSettingValue("skipRatio","0.6"),0.6)
+    assert.deepEqual(parseSettingValue("allowedVoiceChannelIds",`<#${VOICE}>`),[VOICE])
+    assert.deepEqual(parseSettingValue("djOnlyCommands","!play,/pause"),["play","pause"])
+})
+test("actual Express music routes reject unauthenticated and cross-guild operations and pass an authenticated voice control",async t=>{
+    const old=process.env.DASHBOARD_API_SECRET;process.env.DASHBOARD_API_SECRET="fixture-only"
+    t.after(()=>{if(old===undefined)delete process.env.DASHBOARD_API_SECRET;else process.env.DASHBOARD_API_SECRET=old})
+    const context=actor({manager:true}), calls=[]
+    context.engine.snapshot=()=>({available:true,player:null,nodes:[{connected:true,sources:["soundcloud"]}]})
+    context.engine.action=async(guildId,voiceId,action,value,actor)=>{actor.guard();calls.push({guildId,voiceId,action,value,userId:actor.id});return "Paused."}
+    const app=express();app.use(express.json());app.use(createDashboardMusicRouter(()=>context.client))
+    const server=app.listen(0,"127.0.0.1");await once(server,"listening")
+    t.after(async()=>{server.closeAllConnections();await new Promise(resolve=>server.close(resolve))})
+    const base=`http://127.0.0.1:${server.address().port}/guilds/`
+    const headers={authorization:"Bearer fixture-only","x-cursed-user-id":USER,"content-type":"application/json"}
+    assert.equal((await fetch(`${base}${A}/music`)).status,401)
+    assert.equal((await fetch(`${base}${B}/music`,{headers})).status,404)
+    const state=await fetch(`${base}${A}/music`,{headers});assert.equal(state.status,200);assert.equal((await state.json()).data.available,true)
+    const stale=await fetch(`${base}${A}/music/action`,{method:"POST",headers,body:JSON.stringify({action:"remove",value:1})});assert.equal(stale.status,422)
+    const action=await fetch(`${base}${A}/music/action`,{method:"POST",headers,body:JSON.stringify({action:"pause",userId:OTHER})});assert.equal(action.status,200)
+    assert.deepEqual(calls,[{guildId:A,voiceId:VOICE,action:"pause",value:undefined,userId:USER}])
 })
 test("direct catalog rejects unapproved sources, private destinations and keeps relay tokens out of public data",()=>{
     assert.equal(isPublicIPv4("8.8.8.8"),true);assert.equal(isPublicIPv4("10.20.30.40"),false);assert.equal(isPublicIPv4("127.0.0.1"),false);assert.equal(isPublicIPv4("::1"),false)
@@ -131,6 +157,7 @@ test("direct relay pins a public DNS result, accepts bounded audio and declines 
 })
 test("Discord command registration preserves the moderator history command, player panel has native controls and DAVE compatibility",()=>{
     assert.ok(commands.some(c=>c.toJSON().name==="musichistory"));assert.ok(!commands.some(c=>c.toJSON().name==="history"))
+    assert.ok(commands.some(c=>c.toJSON().name==="musicsettings"&&c.toJSON().options.length===2))
     const panel=nowPlaying({queue:{current:{info:{title:"Track",author:"Artist",duration:120000},requester:{id:USER}},tracks:[]},position:30000,volume:50,paused:false})
     assert.equal(panel.embeds[0].toJSON().title,"Track");assert.equal(panel.components.flatMap(row=>row.toJSON().components).length,7)
     assert.equal(compatibleNode({info:{version:{major:4,minor:2}}}),true);assert.equal(compatibleNode({info:{version:{major:4,minor:1}}}),false)
