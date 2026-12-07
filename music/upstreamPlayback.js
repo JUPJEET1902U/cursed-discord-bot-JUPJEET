@@ -29,9 +29,9 @@ function arrayMove(array, from, to) {
 class MusicFailure extends Error {
     constructor(category, log = console) {
         const id = randomUUID().slice(0, 8)
-        const messages = { format: "The provider has no supported audio format.", restricted: "The provider requires sign-in or restricts this track.", unavailable: "This track is unavailable from the provider.", timeout: "The audio provider timed out.", provider: "The audio provider failed.", start: "Audio playback could not start.", node: "No supported text-search provider is enabled on the audio node." }
+        const messages = { format: "The provider has no supported audio format.", restricted: "The provider requires sign-in or restricts this track.", unavailable: "This track is unavailable from the provider.", notfound: "No playable tracks found.", timeout: "The audio provider timed out.", provider: "The audio provider failed.", start: "Audio playback could not start.", node: "No supported text-search provider is enabled on the audio node." }
         super(`${messages[category] || messages.provider} Reference: ${id}`)
-        this.category = category; this.status = 503
+        this.category = category; this.status = ["format", "restricted", "unavailable", "notfound"].includes(category) ? 422 : 503
         log.warn?.(`Music failure category=${category} reference=${id}`)
     }
 }

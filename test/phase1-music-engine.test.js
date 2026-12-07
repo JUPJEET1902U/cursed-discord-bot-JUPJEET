@@ -32,6 +32,53 @@ test("playback fallback only matches exact metadata on the other provider once",
     assert.equal(await alternateTrack(player, { ...track, userData: {} }, { warn() {} }), null)
 })
 
+test("playback exception replacement preserves pending tracks and ignores duplicate stale events", async () => {
+    const { installEventGuard } = require("../music/eventGuard")
+    const { engine, manager } = setup()
+    await play(engine, "1", "10", "first")
+    await play(engine, "1", "10", "next")
+    const player = manager.getPlayer("1"), original = player.queue.current, pending = player.queue.tracks[0]
+    original.info.author = "Artist"
+    player.node = { info: { sourceManagers: ["youtube", "soundcloud"] } }
+    const replacement = { ...original, encoded: "alternate", info: { ...original.info, sourceName: "youtube" }, userData: {} }
+    player.search = async () => ({ loadType: "search", tracks: [replacement] })
+    let lastUpdate, forwarded = 0
+    const node = { async updatePlayer(data) { lastUpdate = data }, async handleEvent() { forwarded++ } }
+    installEventGuard(node, () => player, (p) => engine.run(p.guildId, () => engine.recoverPlayback(p, p.queue.current)))
+    player.play = async ({ clientTrack }) => { player.queue.current = clientTrack; await node.updatePlayer({ guildId: "1", playerOptions: { track: { encoded: clientTrack.encoded } } }) }
+    await node.updatePlayer({ guildId: "1", playerOptions: { track: { encoded: original.encoded } } })
+    const failed = { guildId: "1", track: lastUpdate.playerOptions.track, type: "TrackExceptionEvent" }
+    await node.handleEvent(failed)
+    await node.handleEvent(failed)
+    await node.handleEvent({ ...failed, type: "TrackEndEvent" })
+    assert.equal(player.queue.current, replacement)
+    assert.deepEqual(player.queue.tracks, [pending])
+    assert.equal(forwarded, 0)
+    await engine.close()
+})
+
+test("failed initial playback keeps the remaining playlist available", async () => {
+    const { engine, manager } = setup()
+    const create = manager.createPlayer
+    manager.createPlayer = opts => {
+        const player = create(opts)
+        const start = player.play
+        let reject = true
+        player.play = async function(options) {
+            if (reject) { reject = false; this.queue.current = this.queue.tracks.shift(); throw Error("failed to start") }
+            return start.call(this, options)
+        }
+        return player
+    }
+    await assert.rejects(engine.playQueries({ guildId: "1", voiceChannelId: "3", textChannelId: "4", requesterId: "10", queries: ["first", "next"] }), /could not start/)
+    const player = manager.getPlayer("1")
+    assert.equal(player.queue.current, null)
+    assert.deepEqual(player.queue.tracks.map(t => t.encoded), ["next"])
+    await play(engine, "1", "10", "later")
+    assert.equal(player.queue.current.encoded, "next")
+    await engine.close()
+})
+
 function setup(options = {}) {
     const manager = new EventEmitter()
     const players = new Map()

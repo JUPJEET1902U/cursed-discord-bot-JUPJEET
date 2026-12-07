@@ -148,7 +148,7 @@ class MusicEngine {
                         const tracks = result.loadType === "playlist" ? result.tracks : result.tracks.slice(0, 1)
                         if (!originalQuery && searchInput.source && !/^https?:\/\//i.test(searchInput.query)) for (const track of tracks) track.userData = { ...track.userData, cursedTextRequest: true }
                         if (originalQuery) for (const track of tracks) markDirectTrack(track, originalQuery)
-                        if (!tracks.length) throw new Error("No playable tracks found.")
+                        if (!tracks.length) throw new MusicFailure("notfound", this.log)
                         return tracks
                     }))
                     for (const tracks of batch) {
@@ -178,11 +178,17 @@ class MusicEngine {
                 }
                 try { await startIdlePlayback(player) }
                 catch {
-                    if (!await this.recoverPlayback(player, player.queue.current)) throw new MusicFailure("start", this.log)
+                    if (!await this.recoverPlayback(player, player.queue.current)) {
+                        // Do not destroy a playlist's remaining tracks because its first
+                        // REST start was rejected. Leave pending tracks intact for retry.
+                        player.queue.current = null
+                        this.scheduleIdle(player)
+                        throw new MusicFailure("start", this.log)
+                    }
                 }
                 return { added: candidates.length, title: candidates[0].info.title }
             } catch (err) {
-                if (created) { await player.destroy("play failed").catch(() => {}); this.release(guildId, player) }
+                if (created && !(err instanceof MusicFailure && err.category === "start" && player.queue.tracks.length)) { await player.destroy("play failed").catch(() => {}); this.release(guildId, player) }
                 throw err
             }
         })

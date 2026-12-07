@@ -32,6 +32,15 @@ The checked-in `deploy/lavalink/compose.yml` binds the test node to loopback. Su
 
 Phase 1.1: for an approved isolated Railway environment set `LAVALINK_BIND_ADDRESS=::` on the Lavalink service if private networking is IPv6-only, and set `CURSED_REQUIRE_MUSIC_READY=true` on the separate staging bot so `/health` reports unavailable until the node is ready. The health response contains no node hostname, passwords or tokens. Do not copy production bot or Mongo variables into staging. `MUSIC_SEARCH_PROVIDER=soundcloud` (default) or `youtube` chooses the preferred text-search source; the engine selects only a manager actually advertised by the node. Recognized URLs are loaded as links independently of the selected search provider.
 
+### Phase 1.1 development rollout and rollback
+
+1. Confirm the selected Railway project and environment are the owner's authorized development project and environment. Record each existing bot/audio deployment ID, image/commit, root directory, build/start method, service health and non-secret configuration. Do not export credentials or MongoDB records.
+2. Check the `cursed-v3` foundation and Lavalink plugin CI results. Deploy the custom audio image with `deploy/lavalink` as build context; retain the existing private network, port and password. Keep the built-in SoundCloud source disabled. Verify authenticated `/v4/info` shows exactly one SoundCloud manager and the DizzyBot plugin, with local and unrestricted HTTP sources disabled. Do not enable new paid services or change the database.
+3. Deploy the bot from `cursed-v3` only, verify the deployed commit hash and its node health. If either service fails, roll back to the recorded deployment in the same development environment. Do not touch production.
+4. In CURSED_ONE's TESTING SERVER, join an approved voice channel and use `/play` with a user-authorized SoundCloud track URL. Confirm audio is actually audible and `/nowplaying` progresses. Queue another authorized song, then `/pause`, `/resume` and `/skip`; confirm progression to the second song. Test `/play` with `Arz Kiya Hai` and `Chal Diye Tum Kahan` only when an authorized version is available. Record timestamps and diagnostic references for any failure, not tokens or signed media URLs.
+
+The `CURSED V3 Lavalink plugin CI` workflow builds and runs the inherited unit tests, then starts the custom image on a remote runner for registration verification. To exercise real AAC decoding without Discord, manually dispatch it with `authorized_soundcloud_url` set to an authorized public AAC track at least 90 seconds long. It consumes frames in memory and tests seeking; it cannot prove voice audibility in Discord. Explicit URLs never substitute another recording. Plain-text search may try a second enabled provider; a playback error retries at most once on exact matching metadata when both providers are available.
+
 ## Audio sources, permissions and limitations
 
 | Source | Implementation | Configuration |
