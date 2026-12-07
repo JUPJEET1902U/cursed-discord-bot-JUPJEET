@@ -52,6 +52,7 @@ const log = logger.child("Index")
 const { loadCommands, dispatchCommand } = require("./handlers/commandLoader")
 const { registerEvent } = require("./handlers/eventLoader")
 const { createDeliveryGate } = require("./utils/deliveryGate")
+const { registerConfiguredCommands, basicInvitePermissions } = require("./utils/commandRegistration")
 const messageDeliveries = createDeliveryGate()
 const interactionDeliveries = createDeliveryGate()
 const moderationCmd = require("./commands/moderation")
@@ -91,34 +92,24 @@ registerEvent(client, Events.ClientReady, async (clientUser) => {
     const ai = getAIStatus()
     console.log(`AI: Groq=${ai.groqConfigured} | Gemini=${ai.geminiConfigured}`)
 
-    try {
-        await clientUser.user.setUsername("CURSED")
-        console.log("Bot name set to CURSED")
-    } catch (err) {
-        console.error("Could not change username:", err.message)
-    }
-
-    const inviteLink = `https://discord.com/oauth2/authorize?client_id=${clientUser.user.id}&permissions=8&scope=bot%20applications.commands`
-    console.log(`\n=== BOT INVITE LINK ===\n${inviteLink}\n======================\n`)
-
+    const inviteLink = `https://discord.com/oauth2/authorize?client_id=${clientUser.user.id}&permissions=${basicInvitePermissions}&scope=bot%20applications.commands`
+    log.info(`Bot invitation (basic messaging permissions): ${inviteLink}`)
     setModLogClient(client)
 
-    // ── Register slash commands globally ──────────────────────────────────────
     try {
-        const rest = new REST({ version: "10" }).setToken(process.env.BOT_TOKEN)
-        const commandData = moderationCmd.commands.map(c => c.toJSON())
-        const existingCommands = await rest.get(Routes.applicationCommands(clientUser.user.id))
-        const entryPoint = existingCommands.find(cmd => cmd.type === 4)
-        const commandsToRegister = entryPoint ? [...commandData, entryPoint] : commandData
-
-        await rest.put(Routes.applicationCommands(clientUser.user.id), {
-            body: commandsToRegister,
+        const result = await registerConfiguredCommands({
+            env: process.env,
+            applicationId: clientUser.user.id,
+            commands: moderationCmd.commands,
+            createRest: () => new REST({ version: "10" }).setToken(process.env.BOT_TOKEN),
+            routes: Routes,
         })
-        console.log(`✅ Registered ${commandData.length} slash command(s)`)
-    } catch (err) {
-        console.error("Slash command registration error:", err.message)
+        log.info(`Slash-command registration: ${result.mode} (${result.count} commands)`)
+    } catch {
+        log.error("Slash-command registration failed; check configured scope")
     }
 
+    if (shuttingDown) return
     cleanupMemory()
     memoryCleanupTimer = setInterval(cleanupMemory, 60 * 60 * 1000)
     memoryCleanupTimer.unref?.()
@@ -139,10 +130,8 @@ registerEvent(client, Events.GuildCreate, async (guild) => {
         || guild.channels.cache.find(c => c.isTextBased() && c.permissionsFor(guild.members.me)?.has("SendMessages"))
     if (channel) {
         await sendSafe(channel,
-            `👹 **CURSED has arrived.** I'm your AI-powered Discord companion with roasting energy and a kind heart.\n\n` +
-            `📖 Type \`!help\` to see all **${require("./utils/helpGenerator").getTotalCommandCount()} commands**.\n` +
-            `⚙️ Admins: use \`!addchannel\` to limit me to specific channels.\n` +
-            `💎 Set up Premium: \`!setpremiumrole @role\` and \`!setpayment kofi/patreon/bmc [url]\`.`
+            "**CURSED is ready.**\n" +
+            "Use `!help` to view commands. Admins can use `!addchannel` to restrict bot channels."
         ).catch(() => {})
     }
 })
@@ -446,8 +435,15 @@ async function shutdown(signal, exitCode = 0) {
         const deadline = setTimeout(() => process.exit(1), 12000)
         try {
             clearInterval(memoryCleanupTimer)
+            // Stop accepting HTTP requests and new command deliveries, then drain
+            // while Discord and MongoDB are still available to in-flight work.
+            const outcomes = await Promise.allSettled([
+                stopWebhookServer(),
+                messageDeliveries.drain(),
+                interactionDeliveries.drain(),
+            ])
+            if (outcomes.some(outcome => outcome.status === "rejected")) exitCode = 1
             await client.destroy()
-            await stopWebhookServer()
             if (mongoose.connection.readyState !== 0) await mongoose.connection.close()
         } catch {
             exitCode = 1
@@ -468,7 +464,8 @@ process.on("unhandledRejection", (err) => {
 })
 
 process.on("uncaughtException", (err) => {
-    log.error(`Uncaught exception: ${err?.message || err}`, { stack: err?.stack })
+    log.error("Uncaught exception; stopping the bot")
+    void shutdown("uncaught exception", 1)
 })
 
 async function start() {

@@ -15,14 +15,23 @@ const { createDashboardTicketsRouter } = require("./api/dashboardTickets")
 const { createDashboardPremiumRouter } = require("./api/dashboardPremium")
 const { createDashboardBirthdaysRouter } = require("./api/dashboardBirthdays")
 const { createDashboardCustomRolesRouter } = require("./api/dashboardCustomRoles")
-const { startBirthdayScheduler } = require("./utils/birthdays")
+const { startBirthdayScheduler, stopBirthdayScheduler } = require("./utils/birthdays")
+const mongoose = require("mongoose")
+const { readiness } = require("./utils/readiness")
+const { createPaymentJournal } = require("./utils/paymentJournal")
+const paymentJournal = createPaymentJournal({ collection: () => {
+    if (mongoose.connection.readyState !== 1) throw new Error("Payment persistence unavailable")
+    return mongoose.connection.collection("payment_webhook_journal")
+} })
 const { grantPremiumUser } = require("./utils/premium")
 
 let discordClient = null
 let httpServer = null
+let draining = false
 
 function setClient(client) {
     discordClient = client
+    draining = false
     startBirthdayScheduler(client)
 }
 
@@ -274,14 +283,12 @@ function startWebhookServer() {
     })
     app.use("/webhook", webhookLimiter)
 
-    app.get("/", (_req, res) => res.send("👹 CURSED Bot is alive!"))
+    app.get("/", (_req, res) => res.send("CURSED"))
+    app.get("/live", (_req, res) => res.set("Cache-Control", "no-store").json({ status: "ok" }))
     app.get("/health", (_req, res) => {
         res.set("Cache-Control", "no-store")
-        const payload = {
-            status: "ok",
-            bot: discordClient?.isReady() ?? false,
-            timestamp: new Date().toISOString(),
-        }
+        const state = readiness({ botReady: discordClient?.isReady() ?? false, mongoReady: mongoose.connection.readyState === 1, mongoRequired: Boolean(process.env.MONGO_URI || process.env.RAILWAY_ENVIRONMENT_ID || process.env.NODE_ENV === "production"), draining })
+        const payload = { status: state.ready ? "ok" : "unavailable", bot: state.bot, database: state.database, timestamp: new Date().toISOString() }
         if (process.env.NODE_ENV !== "production") {
             payload.guilds = discordClient?.guilds.cache.size ?? 0
             payload.uptime = Math.floor(process.uptime())
@@ -290,9 +297,10 @@ function startWebhookServer() {
                 heapTotal: process.memoryUsage().heapTotal,
             }
         }
-        return res.json(payload)
+        return res.status(state.ready ? 200 : 503).json(payload)
     })
 
+    app.use(["/api/dashboard", "/webhook"], (_req, res, next) => draining ? res.status(503).json({ error: "Service is shutting down." }) : next())
     app.use("/api/dashboard", prepareDashboardApiRequest)
     app.use("/api/dashboard", createDashboardPremiumRouter(() => discordClient))
     app.use("/api/dashboard", createDashboardWelcomeRouter(() => discordClient))
@@ -322,12 +330,12 @@ function startWebhookServer() {
             }
 
             replayKey = webhookReplayKey("kofi", data.kofi_transaction_id || data.transaction_id, req.rawBody, data)
-            const reservation = beginWebhookEvent(replayKey)
+            const reservation = await paymentJournal.reserve(replayKey)
             if (reservation === "completed") {
                 console.warn("⚠️  Ko-fi duplicate webhook ignored")
                 return res.status(200).send("OK")
             }
-            if (reservation !== "reserved") return res.status(503).send("Webhook already processing")
+            if (reservation !== "reserved") return res.status(503).send("Webhook pending reconciliation or already processing")
             reserved = true
 
             console.log(`☕ Ko-fi donation from ${data.from_name} (${data.type})`)
@@ -337,7 +345,7 @@ function startWebhookServer() {
             if (discordId) {
                 const granted = await grantPremiumByDiscordId(discordId, "Ko-fi")
                 if (!granted) {
-                    releaseWebhookEvent(replayKey)
+                    await paymentJournal.review(replayKey)
                     reserved = false
                     return res.status(503).send("Premium activation unavailable")
                 }
@@ -345,13 +353,13 @@ function startWebhookServer() {
                 console.log("⚠️ Ko-fi donation received but no valid Discord ID found in message. Manual grant needed.")
             }
 
-            completeWebhookEvent(replayKey)
+            await paymentJournal.complete(replayKey)
             reserved = false
             return res.status(200).send("OK")
         } catch {
-            if (reserved) releaseWebhookEvent(replayKey)
+            if (reserved) await paymentJournal.review(replayKey).catch(() => {})
             console.error("Ko-fi webhook error: request failed")
-            return res.status(500).send("Error")
+            return res.status(503).send("Webhook temporarily unavailable")
         }
     })
 
@@ -368,12 +376,12 @@ function startWebhookServer() {
             const event = String(req.headers["x-patreon-event"] || "")
             const body = req.body
             replayKey = webhookReplayKey(`patreon:${event}`, null, req.rawBody, body)
-            const reservation = beginWebhookEvent(replayKey)
+            const reservation = await paymentJournal.reserve(replayKey)
             if (reservation === "completed") {
                 console.warn("⚠️  Patreon duplicate webhook ignored")
                 return res.status(200).send("OK")
             }
-            if (reservation !== "reserved") return res.status(503).send("Webhook already processing")
+            if (reservation !== "reserved") return res.status(503).send("Webhook pending reconciliation or already processing")
             reserved = true
 
             console.log(`🎨 Patreon webhook event: ${event}`)
@@ -386,7 +394,7 @@ function startWebhookServer() {
                     if (discordId) {
                         const granted = await grantPremiumByDiscordId(discordId, "Patreon")
                         if (!granted) {
-                            releaseWebhookEvent(replayKey)
+                            await paymentJournal.review(replayKey)
                             reserved = false
                             return res.status(503).send("Premium activation unavailable")
                         }
@@ -396,13 +404,13 @@ function startWebhookServer() {
                 }
             }
 
-            completeWebhookEvent(replayKey)
+            await paymentJournal.complete(replayKey)
             reserved = false
             return res.status(200).send("OK")
         } catch {
-            if (reserved) releaseWebhookEvent(replayKey)
+            if (reserved) await paymentJournal.review(replayKey).catch(() => {})
             console.error("Patreon webhook error: request failed")
-            return res.status(500).send("Error")
+            return res.status(503).send("Webhook temporarily unavailable")
         }
     })
 
@@ -420,17 +428,17 @@ function startWebhookServer() {
             const event = String(body?.type || "")
             const data = body?.data || {}
             replayKey = webhookReplayKey(`bmc:${event}`, bmcReplayId(body), req.rawBody, body)
-            const reservation = beginWebhookEvent(replayKey)
+            const reservation = await paymentJournal.reserve(replayKey)
             if (reservation === "completed") {
                 console.warn("⚠️  Buy Me a Coffee duplicate webhook ignored")
                 return res.status(200).send("OK")
             }
-            if (reservation !== "reserved") return res.status(503).send("Webhook already processing")
+            if (reservation !== "reserved") return res.status(503).send("Webhook pending reconciliation or already processing")
             reserved = true
 
             if (!isBmcPremiumGrantEvent(body)) {
                 console.log(`ℹ️ Buy Me a Coffee event ${event || "unknown"} acknowledged without Premium grant.`)
-                completeWebhookEvent(replayKey)
+                await paymentJournal.complete(replayKey)
                 reserved = false
                 return res.status(200).send("OK")
             }
@@ -440,7 +448,7 @@ function startWebhookServer() {
             if (discordId) {
                 const granted = await grantPremiumByDiscordId(discordId, "Buy Me a Coffee")
                 if (!granted) {
-                    releaseWebhookEvent(replayKey)
+                    await paymentJournal.review(replayKey)
                     reserved = false
                     return res.status(503).send("Premium activation unavailable")
                 }
@@ -448,13 +456,13 @@ function startWebhookServer() {
                 console.log("⚠️ BMC payment received but no valid Discord ID in supporter note/message.")
             }
 
-            completeWebhookEvent(replayKey)
+            await paymentJournal.complete(replayKey)
             reserved = false
             return res.status(200).send("OK")
         } catch {
-            if (reserved) releaseWebhookEvent(replayKey)
+            if (reserved) await paymentJournal.review(replayKey).catch(() => {})
             console.error("BMC webhook error: request failed")
-            return res.status(500).send("Error")
+            return res.status(503).send("Webhook temporarily unavailable")
         }
     })
 
@@ -471,6 +479,8 @@ function startWebhookServer() {
 }
 
 function stopWebhookServer() {
+    draining = true
+    stopBirthdayScheduler()
     if (!httpServer) return Promise.resolve()
     const server = httpServer
     httpServer = null
