@@ -6,7 +6,7 @@ const { settingsFrom } = require("./settings")
 const { getGuildConfig } = require("../utils/serverConfig")
 const { mutate } = require("./library")
 const { installEventGuard } = require("./eventGuard")
-const { searchTracks } = require("./upstreamPlayback")
+const { searchTracks, MusicFailure, failureCategory } = require("./upstreamPlayback")
 
 function compatibleNode(node) {
     const version = node.info?.version
@@ -51,7 +51,16 @@ function createMusic(client, env, log) {
         linksWhitelist: [/^https:\/\/(?:www\.youtube\.com\/|youtu\.be\/|soundcloud\.com\/|open\.spotify\.com\/|music\.apple\.com\/)/i, ...(relay ? [new RegExp(`^${relay.base.origin.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/internal/music-stream/(?:radio|direct):[a-z0-9-]{1,32}/[a-f0-9]{64}$`)] : [])],
     })
     const guards = new WeakMap()
-    const guardNode = node => { if(!guards.has(node)) guards.set(node,installEventGuard(node, guildId => manager.getPlayer(guildId))); return node }
+    const guardNode = node => { if(!guards.has(node)) guards.set(node,installEventGuard(node, guildId => manager.getPlayer(guildId), async (player, payload) => {
+        const track = player.queue.current
+        const recovered = await engine.run(player.guildId, () => engine.recoverPlayback(player, track)).catch(() => false)
+        if (!recovered) {
+            const failure = new MusicFailure(payload.type === "TrackStuckEvent" ? "timeout" : failureCategory(payload.exception), log)
+            const channel = client.guilds.cache.get(player.guildId)?.channels.cache.get(player.textChannelId)
+            if (channel?.isTextBased?.()) channel.send({ content: failure.message, allowedMentions: { parse: [] } }).catch(() => {})
+        }
+        return recovered
+    })); return node }
     for (const node of manager.nodeManager.nodes.values()) guardNode(node)
     manager.on("playerDestroy", player => guards.get(player.node)?.(player.guildId))
     manager.nodeManager.on("error", () => log.warn("Music audio node error"))

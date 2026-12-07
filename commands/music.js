@@ -6,7 +6,7 @@ const { getServerConfig, updateGuildConfigAndWait, isChannelAllowed } = require(
 const { settingsFrom, validateGuildSettings, parseSettingValue, defaults } = require("../music/settings")
 const library = require("../music/library")
 const { publicTrack, queueRevision } = require("../music/engine")
-const { formatTime } = require("../music/upstreamPlayback")
+const { formatTime, MusicFailure } = require("../music/upstreamPlayback")
 const log = require("../utils/logger").child("Music")
 
 const descriptions = {
@@ -211,7 +211,7 @@ async function handle(message) {
     const value = ["volume", "seek", "remove", "forward", "rewind"].includes(name) ? (args.length === 1 && /^\d+$/.test(args[0]) ? Number(args[0]) : NaN)
         : ["move", "equalizer"].includes(name) ? args.map(Number) : ["247", "fairqueue", "autoplay"].includes(name) ? (args[0] === "on" ? true : args[0] === "off" ? false : undefined)
         : name === "playlist" ? { op: args[0], name: args[1], query: args.slice(2).join(" "), index: Number(args[2]) } : name === "favorites" ? { op: args[0] || "list", query: args.slice(1).join(" ") } : name === "musicsettings" ? {op:args[0]||"view",setting:args[1],raw:args.slice(2).join(" ")} : args.join(" ")
-    const result = await execute(message, name, value).catch(error => error instanceof MusicAccessError ? error.message : "Unable to complete the music request. Check the track, voice channel and audio node.")
+    const result = await execute(message, name, value).catch(error => error instanceof MusicAccessError || error instanceof MusicFailure ? error.message : "Unable to complete the music request. Check the track, voice channel and audio node.")
     await message.reply(safeReply(result))
     return true
 }
@@ -233,7 +233,7 @@ async function handleInteraction(interaction) {
                 const fresh = nowPlaying(interaction.client.cursedMusic.engine.manager.getPlayer(interaction.guildId))
                 await interaction.message.edit(typeof fresh === "string" ? { content: fresh, embeds: [], components: [] } : fresh).catch(() => {})
             }
-        } catch (error) { await interaction.editReply(safeReply(error instanceof MusicAccessError ? error.message : "Unable to complete the music request.")) }
+        } catch (error) { await interaction.editReply(safeReply(error instanceof MusicAccessError || error instanceof MusicFailure ? error.message : "Unable to complete the music request.")) }
         return true
     }
     if (!interaction.isChatInputCommand() || interaction.commandName === "history" || !Object.hasOwn(descriptions, interaction.commandName === "musichistory" ? "history" : interaction.commandName)) return false
@@ -244,7 +244,7 @@ async function handleInteraction(interaction) {
         : name === "playlist" ? { op: interaction.options.getSubcommand(), name: interaction.options.getString("name"), query: interaction.options.getString("query"), index: interaction.options.getInteger("index") }
         : name === "favorites" ? { op: interaction.options.getString("action") || "list", query: interaction.options.getString("query") } : name === "savequeue" ? interaction.options.getString("name")
         : name === "musicsettings" ? {op:interaction.options.getSubcommand(),setting:interaction.options.getString("setting"),raw:interaction.options.getString("value")} : undefined
-    const result = await execute(interaction, name, value).catch(error => error instanceof MusicAccessError ? error.message : "Unable to complete the music request. Check the track, voice channel and audio node.")
+    const result = await execute(interaction, name, value).catch(error => error instanceof MusicAccessError || error instanceof MusicFailure ? error.message : "Unable to complete the music request. Check the track, voice channel and audio node.")
     await interaction.editReply(safeReply(result))
     if (interaction.guildId) void require("../utils/activityTracker").trackDetailedCommand(interaction.guildId, interaction.user.id, interaction.channelId, interaction.channel?.type).catch(() => {})
     return true

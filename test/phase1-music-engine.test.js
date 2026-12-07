@@ -5,6 +5,33 @@ const { EventEmitter } = require("node:events")
 const { MusicEngine, validatedQuery } = require("../music/engine")
 const { arrayMove, searchTracks, formatTime, startIdlePlayback, resetEmptyQueuePause } = require("../music/upstreamPlayback")
 
+test("text search tries the other enabled provider after a load error or rejection; links never substitute", async () => {
+    const calls = [], log = { warn() {} }, track = { encoded: "valid" }
+    const target = { info: { sourceManagers: ["soundcloud", "youtube"] }, async search({ source }) {
+        calls.push(source)
+        if (source === "scsearch") return { loadType: "error", exception: { message: "Did not detect any supported formats" }, tracks: [] }
+        if (source === "link") throw Error("login required")
+        return { loadType: "search", tracks: [track] }
+    } }
+    assert.equal((await searchTracks(target, { query: "song" }, {}, "scsearch", log)).tracks[0], track)
+    assert.deepEqual(calls, ["scsearch", "ytsearch"])
+    await assert.rejects(searchTracks(target, { query: "https://soundcloud.com/artist/song" }, {}, "scsearch", log), /requires sign-in/)
+    assert.deepEqual(calls, ["scsearch", "ytsearch", "link"])
+    target.search = async ({ source }) => { if (source === "scsearch") throw Error("timeout"); return { loadType: "search", tracks: [track] } }
+    assert.equal((await searchTracks(target, { query: "song" }, {}, "scsearch", log)).tracks[0], track)
+})
+
+test("playback fallback only matches exact metadata on the other provider once", async () => {
+    const { alternateTrack } = require("../music/upstreamPlayback")
+    const track = { info: { sourceName: "soundcloud", title: "Song", author: "Artist", duration: 10000 }, userData: { cursedTextRequest: true }, requester: { id: "1" } }
+    const match = { info: { ...track.info, sourceName: "youtube" }, requester: track.requester }
+    const player = { node: { info: { sourceManagers: ["youtube", "soundcloud"] } }, async search() { return { tracks: [{ info: { ...match.info, title: "Song (Remix)" } }, match] } } }
+    assert.equal(await alternateTrack(player, track, { warn() {} }), match)
+    assert.equal(match.userData.cursedFallbackAttempted, true)
+    assert.equal(await alternateTrack(player, track, { warn() {} }), null)
+    assert.equal(await alternateTrack(player, { ...track, userData: {} }, { warn() {} }), null)
+})
+
 function setup(options = {}) {
     const manager = new EventEmitter()
     const players = new Map()

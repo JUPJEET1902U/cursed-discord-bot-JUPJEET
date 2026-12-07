@@ -7,6 +7,7 @@ const { PermissionFlagsBits, ChannelType } = require("discord.js")
 const { getGuildConfig, updateGuildConfigAndWait } = require("../utils/serverConfig")
 const { settingsFrom, validateGuildSettings: validateSettingsForGuild, ID } = require("../music/settings")
 const { execute, authorize, descriptions, MusicAccessError } = require("../commands/music")
+const { MusicFailure } = require("../music/upstreamPlayback")
 const { publicTrack } = require("../music/engine")
 const library = require("../music/library")
 
@@ -50,7 +51,7 @@ function createDashboardMusicRouter(getClient) {
         res.set("Cache-Control", "no-store")
         try { const context = await resolveActor(getClient, req); await handler(context, req, res) }
         catch (error) {
-            if (error instanceof MusicAccessError) return res.status(error.status).json({ error: error.message })
+            if (error instanceof MusicAccessError || error instanceof MusicFailure) return res.status(error.status).json({ error: error.message })
             return res.status(422).json({ error: "Music operation could not be completed. Check the request, permissions and audio node." })
         }
     }

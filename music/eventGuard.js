@@ -7,7 +7,7 @@ const { randomUUID } = require("node:crypto")
 // so a delayed/duplicate frame cannot advance a different track. This is an
 // intentionally narrow compatibility adapter, covered by the real-client
 // loopback test. No package files or global prototypes are modified.
-function installEventGuard(node, getPlayer = () => null) {
+function installEventGuard(node, getPlayer = () => null, onFailure = async () => false) {
     if (typeof node.updatePlayer !== "function" || typeof node.handleEvent !== "function") throw new Error("Unsupported Lavalink event API")
     const active = new Map()
     const originalUpdate = node.updatePlayer.bind(node), originalEvent = node.handleEvent.bind(node)
@@ -41,12 +41,23 @@ function installEventGuard(node, getPlayer = () => null) {
     }
     node.handleEvent = async payload => {
         const state = active.get(payload?.guildId)
+        if (state?.failurePending && payload?.type === "TrackEndEvent") {
+            await state.failurePending
+            if (active.get(payload.guildId) !== state) return
+        }
         if (state && types.has(payload?.type)) {
             const id = payload.track?.userData?.cursedPlaybackId
             if (id && id !== state.id) return
             if (payload.track?.encoded && payload.track.encoded !== state.encoded) return
             if (state.seen.has(payload.type)) return
             state.seen.add(payload.type)
+        }
+        if (state && ["TrackExceptionEvent", "TrackStuckEvent"].includes(payload.type)) {
+            const player = getPlayer(payload.guildId)
+            if (state.failurePending) return
+            state.failurePending = player ? Promise.resolve().then(() => onFailure(player, payload)).catch(() => false) : Promise.resolve(false)
+            if (await state.failurePending) return
+            if (active.get(payload.guildId) !== state) return
         }
         const result = await originalEvent(payload)
         if (state && payload.type === "TrackStartEvent" && active.get(payload.guildId) === state && state.desiredPaused) {

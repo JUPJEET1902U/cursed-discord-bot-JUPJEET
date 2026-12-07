@@ -3,7 +3,7 @@
 const { insertionIndex } = require("./fairQueue")
 const { SkipVotes } = require("./skipVotes")
 const { createHash } = require("node:crypto")
-const { arrayMove, searchTracks, startIdlePlayback, resetEmptyQueuePause } = require("./upstreamPlayback")
+const { arrayMove, searchTracks, startIdlePlayback, resetEmptyQueuePause, MusicFailure, alternateTrack } = require("./upstreamPlayback")
 
 // Only recognized provider URLs are forwarded to the audio node. Arbitrary
 // HTTP inputs and source prefixes are deliberately disabled.
@@ -144,8 +144,9 @@ class MusicEngine {
                 let candidates = []
                 for (let offset = 0; offset < inputs.length; offset += 4) {
                     const batch = await Promise.all(inputs.slice(offset, offset + 4).map(async ({ originalQuery, ...searchInput }) => {
-                        const result = await searchTracks(player, searchInput, { id: requesterId }, this.preferredSearch)
+                        const result = await searchTracks(player, searchInput, { id: requesterId }, this.preferredSearch, this.log)
                         const tracks = result.loadType === "playlist" ? result.tracks : result.tracks.slice(0, 1)
+                        if (!originalQuery && searchInput.source && !/^https?:\/\//i.test(searchInput.query)) for (const track of tracks) track.userData = { ...track.userData, cursedTextRequest: true }
                         if (originalQuery) for (const track of tracks) markDirectTrack(track, originalQuery)
                         if (!tracks.length) throw new Error("No playable tracks found.")
                         return tracks
@@ -175,7 +176,10 @@ class MusicEngine {
                     const index = settings.fairQueue === false ? player.queue.tracks.length : insertionIndex(player.queue.tracks.map(item => ({ requesterId: item.requester.id })), { requesterId })
                     await player.queue.add(track, index)
                 }
-                await startIdlePlayback(player)
+                try { await startIdlePlayback(player) }
+                catch {
+                    if (!await this.recoverPlayback(player, player.queue.current)) throw new MusicFailure("start", this.log)
+                }
                 return { added: candidates.length, title: candidates[0].info.title }
             } catch (err) {
                 if (created) { await player.destroy("play failed").catch(() => {}); this.release(guildId, player) }
@@ -184,11 +188,19 @@ class MusicEngine {
         })
     }
 
+    async recoverPlayback(player, track) {
+        if (!track || player.queue.current !== track) return false
+        const replacement = await alternateTrack(player, track, this.log)
+        if (!replacement || player.queue.current !== track || this.manager.getPlayer(player.guildId) !== player) return false
+        try { await player.play({ clientTrack: replacement, paused: false }); return true }
+        catch { if (player.queue.current === replacement) player.queue.current = track; return false }
+    }
+
     async search(query, requesterId) {
         const node = this.manager.nodeManager.leastUsedNodes()[0]
         if (!this.ready() || !node?.connected) throw new Error("Music audio node is unavailable.")
         const { originalQuery, ...input } = this.resolveQuery(query)
-        const tracks = (await searchTracks(node, input, { id: requesterId }, this.preferredSearch)).tracks.slice(0, 5)
+        const tracks = (await searchTracks(node, input, { id: requesterId }, this.preferredSearch, this.log)).tracks.slice(0, 5)
         if (originalQuery) for (const track of tracks) markDirectTrack(track, originalQuery)
         return tracks
     }
