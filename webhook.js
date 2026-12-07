@@ -15,6 +15,7 @@ const { createDashboardTicketsRouter } = require("./api/dashboardTickets")
 const { createDashboardPremiumRouter } = require("./api/dashboardPremium")
 const { createDashboardBirthdaysRouter } = require("./api/dashboardBirthdays")
 const { createDashboardCustomRolesRouter } = require("./api/dashboardCustomRoles")
+const { createDashboardMusicRouter } = require("./api/dashboardMusic")
 const { startBirthdayScheduler, stopBirthdayScheduler } = require("./utils/birthdays")
 const mongoose = require("mongoose")
 const { readiness } = require("./utils/readiness")
@@ -274,6 +275,12 @@ function startWebhookServer() {
     }))
     app.use(express.urlencoded({ extended: true, limit: "128kb", parameterLimit: 100 }))
 
+    app.get("/internal/music-stream/:alias/:token", rateLimit({ windowMs: 60000, limit: 120, standardHeaders: true, legacyHeaders: false }), (req, res) => {
+        const relay = discordClient?.cursedMusic?.relay
+        if (!relay || draining) return res.sendStatus(404)
+        return relay.serve(req, res)
+    })
+
     const webhookLimiter = rateLimit({
         windowMs: 60_000,
         max: 60,
@@ -314,6 +321,7 @@ function startWebhookServer() {
     app.use("/api/dashboard", createDashboardTicketsRouter(() => discordClient))
     app.use("/api/dashboard", createDashboardBirthdaysRouter(() => discordClient))
     app.use("/api/dashboard", createDashboardCustomRolesRouter(() => discordClient))
+    app.use("/api/dashboard", createDashboardMusicRouter(() => discordClient))
     app.use("/api/dashboard", createDashboardRouter(() => discordClient))
 
     app.post("/webhook/kofi", async (req, res) => {
@@ -480,6 +488,7 @@ function startWebhookServer() {
 
 function stopWebhookServer() {
     draining = true
+    discordClient?.cursedMusic?.relay?.close()
     stopBirthdayScheduler()
     if (!httpServer) return Promise.resolve()
     const server = httpServer

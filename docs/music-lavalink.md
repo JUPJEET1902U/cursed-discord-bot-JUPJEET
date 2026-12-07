@@ -1,6 +1,6 @@
 # CURSED music: isolated development setup
 
-CURSED uses its existing Discord bot identity and `GuildVoiceStates` intent with `lavalink-client` 2.11.2 (MIT). Use Lavalink **4.2.2**; earlier 4.0/4.1 releases do not support Discord's current DAVE voice handshake. The client is compatible with Node >=18 and exposes CommonJS; the existing Discord.js 14.26.4 package is unchanged. See [Lavalink releases](https://github.com/lavalink-devs/Lavalink/releases), [Node client source](https://github.com/Tomato6966/lavalink-client), and `music/UPSTREAM.md`.
+CURSED uses its existing Discord identity and `GuildVoiceStates` intent with `lavalink-client` 2.11.2 (MIT). Use Lavalink **4.2.2**; earlier 4.0/4.1 releases do not support Discord DAVE. The runtime rejects a node older than 4.2. Recommended Node 22+ and Discord.js v14 (security-patched lockfile 14.28.1). See [Lavalink releases](https://github.com/lavalink-devs/Lavalink/releases), [Node client source](https://github.com/Tomato6966/lavalink-client), and `music/UPSTREAM.md`.
 
 ## Isolated node
 
@@ -28,10 +28,60 @@ logging:
     enabled: false
 ```
 
-SoundCloud search is the default. The client permits recognized SoundCloud and YouTube URLs only; YouTube requires a compatible [YouTube source plugin](https://github.com/lavalink-devs/youtube-source), separately configured and allowed by provider rules. Spotify and Apple Music are metadata services, not direct playable audio; Deezer, Internet radio and direct URLs are not enabled by this initial implementation. Do not enable arbitrary HTTP sources until an isolated outbound media proxy and redirect/DNS validation have been designed and tested.
+The checked-in `deploy/lavalink/compose.yml` binds the test node to loopback. Supply `LAVALINK_PASSWORD` using your isolated configuration and run `docker compose -f deploy/lavalink/compose.yml up` locally. `deploy/lavalink/Dockerfile` can be used in a separate, private Railway test service with that directory as its build context. Do not create or deploy a service until infrastructure and provider permissions are approved. For a private container service, the bot connects to its assigned internal hostname and port; do not expose the Lavalink service publicly. Configure sufficient RAM, CPU and Discord voice egress for the expected active player count. The runtime restores sessions for transient transport outages and attempts in-memory player recovery when a node restarts; the queue is not durably persisted across a bot process restart (personal saved playlists and configuration are).
+
+## Audio sources, permissions and limitations
+
+| Source | Implementation | Configuration |
+| --- | --- | --- |
+| SoundCloud | Native source, default text search | Enabled in base node config. Use only authorized media. |
+| YouTube | URL loading with official optional [source plugin 1.18.2](https://github.com/lavalink-devs/youtube-source/releases/tag/1.18.2) | Disabled by default. Enable only with appropriate provider permission; do not work around access restrictions. |
+| Spotify / Apple Music | Metadata and matching authorized audio from a supported provider, not native streaming | Optional [LavaSrc 4.8.3](https://github.com/topi314/LavaSrc/releases/tag/4.8.3); configure official developer credentials and provider permissions. |
+| Deezer | Evaluated but not enabled | LavaSrc's direct source requires protected access/decryption credentials; CURSED does not use it. Deezer's [developer terms](https://cdn-content.dzcdn.net/pdf/CGU-developers.pdf) prohibit bypassing protection. Official approved integration is an external prerequisite. |
+| Internet radio / direct audio | Optional curated HTTPS audio catalog through bot relay | Enable HTTP source only for the private relay, with network egress restrictions as below. Arbitrary URLs, redirects, local files and untrusted hosts are not accepted. |
+
+For optional approved YouTube and metadata sources, the following plugin dependencies are compatible with Lavalink v4. Configure these only when authorized; the base file intentionally does not install them automatically. Root plugin configuration uses the provider's official docs:
+
+```yaml
+lavalink:
+  plugins:
+    - dependency: "dev.lavalink.youtube:youtube-plugin:1.18.2"
+      snapshot: false
+    - dependency: "com.github.topi314.lavasrc:lavasrc-plugin:4.8.3"
+      snapshot: false
+plugins:
+  youtube:
+    enabled: true
+  lavasrc:
+    providers: ["scsearch:%QUERY%"]
+    sources:
+      spotify: ${LAVASRC_SPOTIFY_ENABLED:false}
+      applemusic: ${LAVASRC_APPLE_ENABLED:false}
+      deezer: false
+    spotify:
+      clientId: ${SPOTIFY_CLIENT_ID:}
+      clientSecret: ${SPOTIFY_CLIENT_SECRET:}
+      playlistLoadLimit: 1
+    applemusic:
+      mediaAPIToken: ${APPLE_MUSIC_API_TOKEN:}
+      playlistLoadLimit: 1
+```
+
+Store provider credentials only in the isolated node's environment, not in the bot, dashboard, logs or repository. Metadata matching may fail or resolve a different version of a track; do not claim that Spotify or Apple Music transmitted the actual audio.
+
+For authorized radio and direct file URLs, configure the bot's `MUSIC_DIRECT_SOURCES_JSON` as a map of `radio:short-name` or `direct:short-name` to fixed public HTTPS media URL, and set `MUSIC_RELAY_BASE_URL` to an internal bot origin accessible only to the audio node (no public route exposure). Enable `LAVALINK_HTTP_SOURCE=true` only in the isolated node. The bot accepts an alias or exact configured URL, signs the internal relay path, resolves and pins public IPv4, rejects redirects and non-audio content, and bounds streams to 16 simultaneous requests, 512 MiB and two hours per connection. The raw relay URL is not returned to users. Configure the node's firewall to permit its authorized media providers, relay and Discord voice endpoint traffic, denying all other network/private addresses. Do not allow arbitrary direct HTTP media requests to the node. A stream beyond the duration or byte cap may need restarting. Test this independently before enabling the optional source.
 
 For a disposable test bot, set `CURSED_MUSIC_ENABLED=true`, `LAVALINK_HOST=127.0.0.1`, `LAVALINK_PORT=2333`, `LAVALINK_PASSWORD` to the matching test password, and `LAVALINK_TLS=false` for same-host loopback. Use `CURSED_COMMAND_REGISTRATION=guild` with a test guild ID. Grant Connect and Speak only in the test voice channel; do not reuse a production token or test against a production guild. The feature is disabled by default.
 
 ## Verification
 
-Run `node --test test/phase1-music-core.test.js test/phase1-music-engine.test.js` and `npm test`. These verify queue and lifecycle logic with isolated mocks; they do not establish audible playback. An isolated test bot must join a private test voice channel, play authorized SoundCloud audio, queue a second track, pause/resume, skip, change volume, leave and reconnect the audio node, and prove actual audio and idle cleanup before any deployment. No separate bot identity is required for CURSED operation.
+Run `npm run test:music` and `npm test`. The tests include the installed Lavalink client against a loopback REST/WebSocket fixture with out-of-order DAVE voice packets, queue transitions, pause/resume and session reconnection. This proves protocol handling, not audible playback. An isolated test bot must join a private test voice channel, play authorized SoundCloud audio, queue a second track, pause/resume, skip, change volume, leave and reconnect the audio node, and prove actual audio and idle cleanup before any deployment. Test each separately enabled source, including the curated relay, with permitted content. No separate bot identity is required for CURSED operation.
+
+## Troubleshooting
+
+- Audio node unavailable: check the private hostname, port, matching password and Lavalink version; `Music` dashboard reports live connection and enabled sources without credentials.
+- Connected but silent: confirm Connect/Speak, voice-channel membership, DAVE-capable server and client, and authorized provider access. Check test node logs only; do not enable credentials/header debug logging.
+- No matches: SoundCloud text search is the default; provider URL requires its source manager. Metadata sources need a permitted matching audio provider.
+- Library unavailable: check the isolated Mongo database connection and unique `(guildId,userId)` index on `musicLibraries`. No local fallback writes are used for personal libraries.
+- Dashboard denied: sign in again; the user must have Manage Server and join the relevant voice channel for player actions. Check configured request/voice channels and internal API secret on both servers.
+- Relay errors: catalog entries must be public HTTPS audio with no redirect, credentials or query string; test node must resolve the internal relay origin; keep response and stream limits in mind.

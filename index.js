@@ -192,6 +192,7 @@ registerEvent(client, Events.GuildMemberAdd, async (member) => {
 
 registerEvent(client, Events.VoiceStateUpdate, (oldState, newState) => {
     const guildId = newState.guild.id
+    client.cursedMusic?.voiceState(guildId)
     const userId = newState.member?.user?.bot ? null : (newState.id || oldState.id)
     if (!userId) return
 

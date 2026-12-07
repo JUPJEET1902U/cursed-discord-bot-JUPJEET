@@ -16,6 +16,6 @@ Source review (2026-12-07):
 | ItzSudhan/Discord-MusicBot `e6805e6` | Restricted private/personal use | Archived; no code incorporated. |
 | wtfnotavailable/Discord-MusicBot `b44d6ba` | Restricted private/personal use | No code incorporated. |
 | Tomato6966/Multipurpose-discord-bot `49920f8` | MIT | `handlers/playermanager.js` and music slash commands reviewed; legacy Discord/Erela API not copied into the current transport. |
-| Tomato6966/lavalink-client `b9d657b` | MIT | Version 2.11.2 pinned in lockfile as a dependency; uses current v4 and DAVE voice channel ID support. |
+| Tomato6966/lavalink-client `b9d657b` | MIT | Version 2.11.2 pinned in lockfile as a dependency; uses current v4 and DAVE voice channel ID support. `eventGuard.js` wraps the pinned instance event/update boundary to discard stale or duplicate playback frames; exercised against the installed client in `test/phase1-lavalink-protocol.test.js`. MIT notice in `licenses/Lavalink-client-LICENSE.txt`. |
 
 No GPL or private-use restricted code is incorporated. The new engine/command integration is CURSED code using the client library's public API. See `docs/music-lavalink.md` for configuration and verification limits.

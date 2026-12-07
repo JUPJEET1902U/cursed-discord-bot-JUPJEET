@@ -12,10 +12,10 @@ function setup(options = {}) {
     manager.getPlayer = id => players.get(id)
     manager.nodeManager = { nodes: new Map() }
     manager.createPlayer = ({ guildId, voiceChannelId }) => {
-        const queue = { current: null, tracks: [], async add(track, index) { this.tracks.splice(index, 0, track) },
+        const queue = { current: null, tracks: [], previous: [], async add(track, index) { this.tracks.splice(index ?? this.tracks.length, 0, track) },
             async splice(i, n) { return this.tracks.splice(i, n) }, async shuffle() { this.tracks.reverse() } }
         const player = { guildId, voiceChannelId, queue, connected: false, playing: false, paused: false,
-            async search({ query }, requester) { return { loadType: "search", tracks: query === "missing" ? [] : [{ encoded: query, info: { title: query }, requester }] } },
+            async search({ query }, requester) { return { loadType: "search", tracks: query === "missing" ? [] : [{ encoded: query, info: { title: query, identifier: query, sourceName: "soundcloud", duration: 10000, isSeekable: true }, requester }] } },
             async connect() { this.connected = true }, async play() { queue.current = queue.tracks.shift(); this.playing = true; manager.emit("trackStart", this) },
             async skip() { this.playing = false; queue.current = null; if (queue.tracks.length) await this.play(); else manager.emit("queueEnd", this) },
             async destroy() { players.delete(guildId); manager.emit("playerDestroy", this) }, async pause() { this.paused = true }, async resume() { this.paused = false },
@@ -32,6 +32,8 @@ test("valid search and known URLs, arbitrary schemes and URLs rejected", () => {
     assert.deepEqual(validatedQuery("artist song"), { query: "artist song", source: "scsearch" })
     assert.ok(validatedQuery("https://www.youtube.com/watch?v=abcdefghijk"))
     assert.ok(validatedQuery("https://soundcloud.com/artist/track"))
+    assert.equal(validatedQuery("https://youtu.be/abcdefghijk?si=tracking").query,"https://www.youtube.com/watch?v=abcdefghijk")
+    assert.throws(()=>validatedQuery("https://soundcloud.com/artist/track?secret_token=private"))
     for (const query of ["file:///song.mp3", "http://example.org/music", "https://example.org/song", "ftp://example.org/song", "ytsearch:song", "www.example.org/song", "https://www.youtube.com@other.example/watch", "https://www.youtube.com:444/watch"]) assert.throws(() => validatedQuery(query))
 })
 
@@ -72,4 +74,58 @@ test("pause, resume, requester skip and idle player cleanup", async () => {
     assert.equal(players.size, 0)
     assert.equal(engine.sessions.size, 0)
     await engine.close()
+})
+
+test("settings enforce duplicates, queue limits and max volume, with explicit FIFO option", async () => {
+    const { engine, players } = setup({ getSettings: () => ({ allowDuplicates: false, maxQueue: 3, maxVolume: 40, fairQueue: false }) })
+    await play(engine, "1", "10", "one")
+    await assert.rejects(play(engine, "1", "10", "one"), /No playable/)
+    await Promise.all([play(engine, "1", "10", "two"), play(engine, "1", "10", "three"), play(engine, "1", "20", "four")])
+    assert.deepEqual(players.get("1").queue.tracks.map(t=>t.encoded), ["two","three","four"])
+    await assert.rejects(engine.action("1","3","volume",41), /server limit/)
+    await engine.action("1","3","volume",40)
+    assert.equal(players.get("1").volume,40)
+    await engine.close()
+    assert.equal(players.size,0)
+})
+
+test("playlist playback loads tracks atomically and rechecks voice authorization", async () => {
+    const { engine, players } = setup()
+    const base = { guildId:"1",voiceChannelId:"3",textChannelId:"4",requesterId:"10" }
+    await assert.rejects(engine.playQueries({...base,queries:["one","missing"]}), /No playable/)
+    assert.equal(players.size,0)
+    let checks=0
+    await assert.rejects(engine.playQueries({...base,queries:["one"],guard:()=>{if(++checks>1)throw Error("voice changed")}}),/voice changed/)
+    assert.equal(players.size,0)
+    const res=await engine.playQueries({...base,queries:["one","two","three"]})
+    assert.equal(res.added,3)
+    assert.deepEqual(players.get("1").queue.tracks.map(t=>t.encoded),["two","three"])
+    await engine.close()
+})
+
+test("24/7 sessions stay connected when idle and queue revision tracks mutations",async()=>{
+    const { engine, players } = setup({idleMs:5,getSettings:()=>({stayConnected:true})})
+    await engine.join({guildId:"1",voiceChannelId:"3",textChannelId:"4"})
+    await new Promise(resolve=>setTimeout(resolve,20))
+    assert.equal(players.size,1)
+    await play(engine,"1","10","one")
+    await play(engine,"1","10","two")
+    const before=engine.snapshot("1").player.queueRevision
+    await engine.action("1","3","remove",1)
+    assert.notEqual(engine.snapshot("1").player.queueRevision,before)
+    await engine.close()
+    assert.equal(players.size,0)
+})
+
+test("player and pending command capacity are bounded and empty voice channels are cleaned", async()=>{
+    const {engine,players}=setup({maxGuildSessions:1,idleMs:5})
+    await play(engine,"1","10","first")
+    await assert.rejects(play(engine,"2","10","second"),/capacity/)
+    let release; const gate=new Promise(r=>{release=r})
+    const pending=Array.from({length:32},()=>engine.run("2",()=>gate))
+    await assert.rejects(engine.run("2",()=>{}),/Too many/)
+    release();await Promise.all(pending)
+    engine.checkVoiceEmpty(players.get("1"),()=>false)
+    await new Promise(r=>setTimeout(r,25));assert.equal(players.size,0)
+    await engine.close();assert.equal(engine.pendingCount.size,0)
 })
