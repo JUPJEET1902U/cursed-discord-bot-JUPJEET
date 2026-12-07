@@ -1,6 +1,6 @@
 services:
   lavalink:
-    image: ghcr.io/lavalink-devs/lavalink:4.2.2
+    build: .
     environment:
       LAVALINK_PASSWORD: ${LAVALINK_PASSWORD:?Set a strong isolated test password}
       LAVALINK_HTTP_SOURCE: ${LAVALINK_HTTP_SOURCE:-false}

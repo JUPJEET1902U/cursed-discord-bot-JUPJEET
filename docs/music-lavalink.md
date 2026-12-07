@@ -4,7 +4,7 @@ CURSED uses its existing Discord identity and `GuildVoiceStates` intent with `la
 
 ## Isolated node
 
-Download the official release and run it on a supported Java 17+ environment, or use the official pinned container image `ghcr.io/lavalink-devs/lavalink:4.2.2`. Start with the upstream [configuration reference](https://lavalink.dev/configuration/config/file.html). Do not publish its port to the public internet. Use a strong randomly generated test password, restrict network access to the bot, and use TLS for remote transport. Disable request body/header logging, local files and arbitrary HTTP media sources; restrict egress to explicitly enabled media providers and Discord voice endpoints.
+Build the checked-in custom image, based on `ghcr.io/lavalink-devs/lavalink:4.2.2` and containing the GPL DizzyBot SoundCloud plugin. GitHub Actions performs Java/Maven/Docker builds remotely; no server software is required on the office PC. Start with the upstream [configuration reference](https://lavalink.dev/configuration/config/file.html). Do not publish its port to the public internet. Use a strong randomly generated test password, restrict network access to the bot, and use TLS for remote transport. Disable request body/header logging, local files and arbitrary HTTP media sources; restrict egress to explicitly enabled media providers and Discord voice endpoints.
 
 Example application.yml settings (merge with official defaults):
 
@@ -17,7 +17,7 @@ lavalink:
     password: "${LAVALINK_PASSWORD}"
     sources:
       youtube: false
-      soundcloud: true
+      soundcloud: false # Custom plugin registers the only SoundCloud manager
       http: false
       local: false
       bandcamp: false
@@ -36,7 +36,7 @@ Phase 1.1: for an approved isolated Railway environment set `LAVALINK_BIND_ADDRE
 
 | Source | Implementation | Configuration |
 | --- | --- | --- |
-| SoundCloud | Native source, default text search | Enabled in base node config. Use only authorized media. |
+| SoundCloud | DizzyBot AAC/fMP4 plugin, default text search | Built-in manager disabled; custom manager enabled. Use only authorized media. |
 | YouTube | URL loading with official optional [source plugin 1.18.2](https://github.com/lavalink-devs/youtube-source/releases/tag/1.18.2) | Disabled by default. Enable only with appropriate provider permission; do not work around access restrictions. |
 | Spotify / Apple Music | Metadata and matching authorized audio from a supported provider, not native streaming | Optional [LavaSrc 4.8.3](https://github.com/topi314/LavaSrc/releases/tag/4.8.3); configure official developer credentials and provider permissions. |
 | Deezer | Evaluated but not enabled | LavaSrc's direct source requires protected access/decryption credentials; CURSED does not use it. Deezer's [developer terms](https://cdn-content.dzcdn.net/pdf/CGU-developers.pdf) prohibit bypassing protection. Official approved integration is an external prerequisite. |

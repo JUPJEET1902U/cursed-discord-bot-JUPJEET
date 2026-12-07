@@ -46,3 +46,20 @@ Compatibility repair discovered by the full regression: a delayed Lavalink `Trac
 | `Multipurpose-discord-bot-main.zip` | `39acf720fa7e0fd33e2203b4da994372e177eddaa1abf2c3d03f16e584e07d7f` |
 | `MusicBot-master.zip` | `2f8dcbf24cbdd8373ea4dd89ea205896ccbf418715bb8b1560d47f80d84fc612` |
 | `Red-DiscordBot-3-develop (1).zip` | `fdf2c27eea566ef2507dbcb5314dc2b68bd97eb255b1f53fe3f2e1c68bd4860a` |
+# DizzyBot SoundCloud follow-up (Phase 1.1)
+
+Archive: `dizzybot-main.zip`, SHA-256 `8E3C4D412AAA5F19D75823F0154DAD4D9DDDFD0B637BACA1A4AA78EBE62F942A`. Original unchanged. Upstream: https://github.com/john9474/dizzybot, GNU GPL-3.0. Component is housed in `deploy/lavalink/sources-plugin` with full upstream license, separate from the ISC bot.
+
+Each source below retains its original relative location beneath `sources-plugin/src/main/java/io/github/john9474/dizzybot/soundcloud/`:
+
+| File | Reuse and changes |
+| --- | --- |
+| `AacFormatHandler.java` | HLS AAC selection and legacy fallback; unchanged. |
+| `AacPlaylist.java` | Initialization/segment parsing and timeline; unchanged. |
+| `RefreshingPlaylist.java` | Signed media playlist refresh; unchanged. |
+| `SoundCloudAacTrack.java` | fMP4 playback, seek and audio decode; unchanged. |
+| `SoundCloudSource.java` | Source manager and track adaptation; cross-provider replacement disabled by default to preserve explicit links. |
+| `SoundCloudTrackFallback.java` | Original strict matching logic retained inside GPL component; not enabled by default. |
+
+Original registration resource and four test classes (`AacPlaylistTest`, `RefreshingPlaylistTest`, `SoundCloudSourceTest`, `LivePlaybackTest`) are retained. POM removes the unrelated LavaSrc dependency. Container and CI distribution include matching source and license. No Spotify class or unrelated source configuration imported. CURSED's separate Node fallback is independently implemented with strict same-title/author/duration matching and bounded attempts. No provider authentication or regional restrictions are bypassed.
+

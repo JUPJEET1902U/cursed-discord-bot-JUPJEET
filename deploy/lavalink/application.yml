@@ -6,13 +6,15 @@ lavalink:
     password: ${LAVALINK_PASSWORD}
     sources:
       youtube: false
-      soundcloud: true
+      soundcloud: false
       bandcamp: false
       twitch: false
       vimeo: false
       nico: false
       http: ${LAVALINK_HTTP_SOURCE:false}
       local: false
+    soundcloudSearchEnabled: true
+    soundcloudFilterOutPreviewTracks: true
 logging:
   request:
     enabled: false
