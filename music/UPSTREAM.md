@@ -1,10 +1,21 @@
 # Music subsystem — source provenance
 
-Phase 1 starts with actual source-level ports from [JMusicBot](https://github.com/jagrosh/MusicBot/tree/859e5c5862decf433f8face5eaca3372d7d27b22), not a live audio implementation.
+Phase 1 uses actual source-level ports from [JMusicBot](https://github.com/jagrosh/MusicBot/tree/859e5c5862decf433f8face5eaca3372d7d27b22) and the maintained `lavalink-client` dependency.
 
 - `fairQueue.js` ports [FairQueue.java](https://github.com/jagrosh/MusicBot/blob/859e5c5862decf433f8face5eaca3372d7d27b22/src/main/java/com/jagrosh/jmusicbot/queue/FairQueue.java), preserving the insertion algorithm. Adaptations: JavaScript arrays and sets, string snowflakes, queue limits, snapshots and removal.
 - `skipVotes.js` adapts [SkipCmd.java](https://github.com/jagrosh/MusicBot/blob/859e5c5862decf433f8face5eaca3372d7d27b22/src/main/java/com/jagrosh/jmusicbot/commands/music/SkipCmd.java), preserving requester and zero-ratio bypass and the ceiling vote threshold. CURSED explicitly excludes currently ineligible voters, unlike the original numerator which counts any channel member with a recorded vote. Reset votes for each track.
 - Copyright 2016 John Grosh. Apache-2.0 text in `licenses/JMusicBot-LICENSE.txt`. No upstream NOTICE file was present at the pinned revision.
 - No GPL or private-use restricted source has been incorporated.
 
-Next: select and test the audio transport, build per-guild player sessions, attach voice lifecycle and commands, integrate dashboard and permissions. These modules are not registered as Discord commands yet. No media playback or deployment is claimed. Phase 0 full regression still has two failing test files.
+Source review (2026-12-07):
+
+| Repository / revision | License | Review / incorporation |
+| --- | --- | --- |
+| JMusicBot `859e5c5` | Apache-2.0 | `FairQueue.java`, `SkipCmd.java`, `AudioHandler.java` reviewed; existing queue and skip ports retained and applied to the real client queue. |
+| Red-DiscordBot `b32d03b` | GPL-3.0 | Audio events, queue and player modules inspected for licensing/architecture only; no code incorporated. |
+| ItzSudhan/Discord-MusicBot `e6805e6` | Restricted private/personal use | Archived; no code incorporated. |
+| wtfnotavailable/Discord-MusicBot `b44d6ba` | Restricted private/personal use | No code incorporated. |
+| Tomato6966/Multipurpose-discord-bot `49920f8` | MIT | `handlers/playermanager.js` and music slash commands reviewed; legacy Discord/Erela API not copied into the current transport. |
+| Tomato6966/lavalink-client `b9d657b` | MIT | Version 2.11.2 pinned in lockfile as a dependency; uses current v4 and DAVE voice channel ID support. |
+
+No GPL or private-use restricted code is incorporated. The new engine/command integration is CURSED code using the client library's public API. See `docs/music-lavalink.md` for configuration and verification limits.

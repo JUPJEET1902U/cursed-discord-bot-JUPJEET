@@ -18,6 +18,20 @@ function requester(item) {
     return item.requesterId
 }
 
+function insertionIndex(list, item) {
+    const id = requester(item)
+    let lastIndex = list.length - 1
+    for (; lastIndex > -1; lastIndex--) if (requester(list[lastIndex]) === id) break
+    lastIndex++
+    const set = new Set()
+    for (; lastIndex < list.length; lastIndex++) {
+        const existing = requester(list[lastIndex])
+        if (set.has(existing)) break
+        set.add(existing)
+    }
+    return lastIndex
+}
+
 class FairQueue {
     #list = []
     constructor({ maxTracks = 1000 } = {}) {
@@ -34,23 +48,13 @@ class FairQueue {
         return this.#list.splice(index, 1)[0]
     }
     add(item) {
-        const id = requester(item)
+        requester(item)
         if (this.size >= this.maxTracks) throw new RangeError("Queue is full")
         // Preserve upstream insertion: find last entry for this requester,
         // then move through one round of distinct requesters.
-        let lastIndex = this.#list.length - 1
-        for (; lastIndex > -1; lastIndex--) {
-            if (requester(this.#list[lastIndex]) === id) break
-        }
-        lastIndex++
-        const set = new Set()
-        for (; lastIndex < this.#list.length; lastIndex++) {
-            const existing = requester(this.#list[lastIndex])
-            if (set.has(existing)) break
-            set.add(existing)
-        }
+        const lastIndex = insertionIndex(this.#list, item)
         this.#list.splice(lastIndex, 0, { ...item })
         return lastIndex
     }
 }
-module.exports = { FairQueue }
+module.exports = { FairQueue, insertionIndex }

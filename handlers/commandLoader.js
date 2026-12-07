@@ -32,6 +32,7 @@ function loadCommands() {
         { name: "tickets",           module: require("../commands/ticketsPrefix")   },
         { name: "birthdays",         module: require("../commands/birthdays")       },
         { name: "help",              module: require("../commands/help")             },
+        { name: "music",             module: require("../commands/music")            },
         { name: "premium",           module: require("../commands/premium")          },
         { name: "fun",               module: require("../commands/fun")              },
         { name: "shop",              module: require("../commands/shop")             },

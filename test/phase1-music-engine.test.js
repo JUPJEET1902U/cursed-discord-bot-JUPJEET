@@ -1,0 +1,75 @@
+"use strict"
+const { test } = require("node:test")
+const assert = require("node:assert/strict")
+const { EventEmitter } = require("node:events")
+const { MusicEngine, validatedQuery } = require("../music/engine")
+
+function setup(options = {}) {
+    const manager = new EventEmitter()
+    const players = new Map()
+    const log = { warn() {} }
+    manager.useable = true
+    manager.getPlayer = id => players.get(id)
+    manager.nodeManager = { nodes: new Map() }
+    manager.createPlayer = ({ guildId, voiceChannelId }) => {
+        const queue = { current: null, tracks: [], async add(track, index) { this.tracks.splice(index, 0, track) },
+            async splice(i, n) { return this.tracks.splice(i, n) }, async shuffle() { this.tracks.reverse() } }
+        const player = { guildId, voiceChannelId, queue, connected: false, playing: false, paused: false,
+            async search({ query }, requester) { return { loadType: "search", tracks: query === "missing" ? [] : [{ encoded: query, info: { title: query }, requester }] } },
+            async connect() { this.connected = true }, async play() { queue.current = queue.tracks.shift(); this.playing = true; manager.emit("trackStart", this) },
+            async skip() { this.playing = false; queue.current = null; if (queue.tracks.length) await this.play(); else manager.emit("queueEnd", this) },
+            async destroy() { players.delete(guildId); manager.emit("playerDestroy", this) }, async pause() { this.paused = true }, async resume() { this.paused = false },
+            async setVolume(value) { this.volume = value } }
+        players.set(guildId, player)
+        return player
+    }
+    const engine = new MusicEngine(manager, { log, ...options })
+    return { engine, manager, players }
+}
+const play = (engine, guildId, requesterId, query) => engine.play({ guildId, voiceChannelId: "3", textChannelId: "4", requesterId, query })
+
+test("valid search and known URLs, arbitrary schemes and URLs rejected", () => {
+    assert.deepEqual(validatedQuery("artist song"), { query: "artist song", source: "scsearch" })
+    assert.ok(validatedQuery("https://www.youtube.com/watch?v=abcdefghijk"))
+    assert.ok(validatedQuery("https://soundcloud.com/artist/track"))
+    for (const query of ["file:///song.mp3", "http://example.org/music", "https://example.org/song", "ftp://example.org/song", "ytsearch:song", "www.example.org/song", "https://www.youtube.com@other.example/watch", "https://www.youtube.com:444/watch"]) assert.throws(() => validatedQuery(query))
+})
+
+test("creates one player, serializes requests and keeps actual pending queue fair", async () => {
+    const { engine, players } = setup()
+    await Promise.all([play(engine, "1", "10", "first"), play(engine, "1", "10", "a"), play(engine, "1", "10", "b"), play(engine, "1", "20", "c"), play(engine, "2", "10", "separate")])
+    assert.equal(players.size, 2)
+    assert.equal(players.get("1").queue.current.info.title, "first")
+    assert.deepEqual(players.get("1").queue.tracks.map(t => t.info.title), ["a", "c", "b"])
+    assert.equal(players.get("2").queue.current.info.title, "separate")
+    await engine.close()
+})
+
+test("unavailable nodes, invalid tracks, queue limits and guild voice boundaries", async () => {
+    const { engine, manager, players } = setup({ maxTracks: 1 })
+    manager.useable = false
+    await assert.rejects(play(engine, "1", "10", "first"), /unavailable/)
+    manager.useable = true
+    await assert.rejects(play(engine, "1", "10", "missing"), /No playable/)
+    assert.equal(players.size, 0)
+    await play(engine, "1", "10", "first")
+    await play(engine, "1", "10", "second")
+    await assert.rejects(play(engine, "1", "10", "third"), /full/)
+    await assert.rejects(engine.action("1", "9", "pause"), /voice channel/)
+    await engine.close()
+})
+
+test("pause, resume, requester skip and idle player cleanup", async () => {
+    const { engine, players } = setup({ idleMs: 5 })
+    await play(engine, "1", "10", "first")
+    const player = players.get("1")
+    await engine.action("1", "3", "pause")
+    assert.equal(player.paused, true)
+    await engine.action("1", "3", "resume")
+    const actor = { id: "10", listeners: [{ id: "10", bot: false, deafened: false }] }
+    await engine.action("1", "3", "skip", null, actor)
+    await new Promise(resolve => setTimeout(resolve, 30))
+    assert.equal(players.size, 0)
+    assert.equal(engine.sessions.size, 0)
+    await engine.close()
+})

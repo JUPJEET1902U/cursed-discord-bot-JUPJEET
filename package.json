@@ -18,7 +18,12 @@
     "dashboard:dev": "cd dashboard && npm run dev",
     "dashboard:build": "cd dashboard && npm run build"
   },
-  "keywords": ["discord", "bot", "ai", "cursed"],
+  "keywords": [
+    "discord",
+    "bot",
+    "ai",
+    "cursed"
+  ],
   "author": "",
   "license": "ISC",
   "dependencies": {
@@ -29,6 +34,7 @@
     "express": "^5.2.1",
     "express-rate-limit": "^7.2.0",
     "helmet": "^7.1.0",
+    "lavalink-client": "2.11.2",
     "mongoose": "^8.0.0",
     "openai": "^6.42.0"
   },

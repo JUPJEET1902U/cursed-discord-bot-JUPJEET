@@ -85,6 +85,10 @@ const client = new Client({
     ]
 })
 
+if (process.env.CURSED_MUSIC_ENABLED === "true") {
+    client.cursedMusic = require("./music/runtime").createMusic(client, process.env, log)
+}
+
 registerEvent(client, Events.ClientReady, async (clientUser) => {
     console.log(`Logged in as ${clientUser.user.tag}`)
     console.log(`Serving ${clientUser.guilds.cache.size} server(s)`)
@@ -96,11 +100,13 @@ registerEvent(client, Events.ClientReady, async (clientUser) => {
     log.info(`Bot invitation (basic messaging permissions): ${inviteLink}`)
     setModLogClient(client)
 
+    if (client.cursedMusic) client.cursedMusic.init().catch(() => log.error("Music audio initialization failed"))
+
     try {
         const result = await registerConfiguredCommands({
             env: process.env,
             applicationId: clientUser.user.id,
-            commands: moderationCmd.commands,
+            commands: client.cursedMusic ? [...moderationCmd.commands, ...require("./commands/music").commands] : moderationCmd.commands,
             createRest: () => new REST({ version: "10" }).setToken(process.env.BOT_TOKEN),
             routes: Routes,
         })
@@ -229,6 +235,7 @@ registerEvent(client, Events.InteractionCreate, async (interaction) => {
             }
         }
 
+        if (client.cursedMusic && await require("./commands/music").handleInteraction(interaction)) return
         await moderationCmd.handleInteraction(interaction)
     } catch (err) {
         console.error("Interaction error:", err.message)
@@ -443,6 +450,7 @@ async function shutdown(signal, exitCode = 0) {
                 interactionDeliveries.drain(),
             ])
             if (outcomes.some(outcome => outcome.status === "rejected")) exitCode = 1
+            if (client.cursedMusic) await client.cursedMusic.close()
             await client.destroy()
             if (mongoose.connection.readyState !== 0) await mongoose.connection.close()
         } catch {
