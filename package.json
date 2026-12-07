@@ -8,7 +8,7 @@
     "dev": "node --watch -r ./utils/runtimeWarningGuards.js index.js",
     "api:start": "npx tsx api/server.ts",
     "api:dev": "npx tsx --watch api/server.ts",
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "node scripts/run-regression.js",
     "test:dashboard-api": "node --test test/dashboard-api.test.js",
     "test:premium": "node --test test/premium-plans.test.js",
     "test:welcome": "node --test test/professional-welcome-system.test.js",

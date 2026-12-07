@@ -19,6 +19,7 @@ const { startBirthdayScheduler } = require("./utils/birthdays")
 const { grantPremiumUser } = require("./utils/premium")
 
 let discordClient = null
+let httpServer = null
 
 function setClient(client) {
     discordClient = client
@@ -457,7 +458,8 @@ function startWebhookServer() {
         }
     })
 
-    app.listen(port, "0.0.0.0", () => {
+    if (httpServer) throw new Error("Webhook server already started")
+    httpServer = app.listen(port, "0.0.0.0", () => {
         console.log(`\n🌐 Webhook server running on port ${port}`)
         console.log("   Ko-fi:   POST /webhook/kofi")
         console.log("   Patreon: POST /webhook/patreon")
@@ -468,8 +470,19 @@ function startWebhookServer() {
     return app
 }
 
+function stopWebhookServer() {
+    if (!httpServer) return Promise.resolve()
+    const server = httpServer
+    httpServer = null
+    return new Promise((resolve, reject) => {
+        server.close(err => err && err.code !== "ERR_SERVER_NOT_RUNNING" ? reject(err) : resolve())
+        server.closeIdleConnections?.()
+    })
+}
+
 module.exports = {
     startWebhookServer,
+    stopWebhookServer,
     setClient,
     grantPremiumByDiscordId,
     prepareDashboardApiRequest,

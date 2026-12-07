@@ -10,12 +10,14 @@ if (missingEnv.length) {
     process.exit(1)
 }
 
-if (process.env.MONGO_URI) {
-    mongoose.connect(process.env.MONGO_URI)
-        .then(() => console.log("✅ MongoDB Connected"))
-        .catch(err => console.error("❌ MongoDB error:", err.message))
-} else {
-    console.warn("⚠️  MONGO_URI not set — using in-memory fallback for all data stores")
+async function connectDatabase() {
+    if (!process.env.MONGO_URI) {
+        if (process.env.NODE_ENV === "production" || process.env.RAILWAY_ENVIRONMENT_ID) throw new Error("MONGO_URI is required for deployed operation")
+        console.warn("MONGO_URI not set; using local fallback storage")
+        return
+    }
+    await mongoose.connect(process.env.MONGO_URI, { serverSelectionTimeoutMS: 15000 })
+    console.log("MongoDB connected")
 }
 
 // ── Optional feature availability ─────────────────────────────────────────────
@@ -34,7 +36,7 @@ const { checkRateLimit } = require("./utils/cooldowns")
 const { getProfile } = require("./utils/profiles")
 const { isChannelAllowed, getServerConfig, saveConfig } = require("./utils/serverConfig")
 const { normalizeControlConfig, isCommandEnabled } = require("./utils/dashboardControl")
-const { startWebhookServer, setClient } = require("./webhook")
+const { startWebhookServer, stopWebhookServer, setClient } = require("./webhook")
 const { setClient: setModLogClient } = require("./utils/modlog")
 const { runAutoMod } = require("./utils/automod")
 const { sendSafe, replySafe } = require("./utils/mentionSanitizer")
@@ -48,6 +50,10 @@ const { formatError } = require("./utils/errorFormatter")
 const logger = require("./utils/logger")
 const log = logger.child("Index")
 const { loadCommands, dispatchCommand } = require("./handlers/commandLoader")
+const { registerEvent } = require("./handlers/eventLoader")
+const { createDeliveryGate } = require("./utils/deliveryGate")
+const messageDeliveries = createDeliveryGate()
+const interactionDeliveries = createDeliveryGate()
 const moderationCmd = require("./commands/moderation")
 const { sendWelcome, getWelcome } = require("./utils/welcome")
 const { getAutorole } = require("./utils/autorole")
@@ -62,6 +68,9 @@ const LEVELING_SLASH_COMMANDS = new Set(["rank", "levels", "leveling"])
 // Load all command modules once at startup
 const commandModules = loadCommands()
 
+let memoryCleanupTimer
+let shutdownPromise
+let shuttingDown = false
 const client = new Client({
     intents: [
         GatewayIntentBits.Guilds,
@@ -75,7 +84,7 @@ const client = new Client({
     ]
 })
 
-client.once(Events.ClientReady, async (clientUser) => {
+registerEvent(client, Events.ClientReady, async (clientUser) => {
     console.log(`Logged in as ${clientUser.user.tag}`)
     console.log(`Serving ${clientUser.guilds.cache.size} server(s)`)
 
@@ -111,11 +120,12 @@ client.once(Events.ClientReady, async (clientUser) => {
     }
 
     cleanupMemory()
-    setInterval(cleanupMemory, 60 * 60 * 1000)
+    memoryCleanupTimer = setInterval(cleanupMemory, 60 * 60 * 1000)
+    memoryCleanupTimer.unref?.()
     log.info("Startup cleanup complete. Periodic cleanup intervals registered.")
-})
+}, true)
 
-client.on(Events.GuildCreate, async (guild) => {
+registerEvent(client, Events.GuildCreate, async (guild) => {
     log.info(`Joined new server: ${guild.name} (${guild.memberCount} members)`)
 
     try {
@@ -137,7 +147,7 @@ client.on(Events.GuildCreate, async (guild) => {
     }
 })
 
-client.on(Events.GuildMemberAdd, async (member) => {
+registerEvent(client, Events.GuildMemberAdd, async (member) => {
     const rawConfig = getServerConfig(member.guild.id).config
 
     const { autoroleId } = getAutorole(member.guild.id)
@@ -185,7 +195,7 @@ client.on(Events.GuildMemberAdd, async (member) => {
     }
 })
 
-client.on(Events.VoiceStateUpdate, (oldState, newState) => {
+registerEvent(client, Events.VoiceStateUpdate, (oldState, newState) => {
     const guildId = newState.guild.id
     const userId = newState.member?.user?.bot ? null : (newState.id || oldState.id)
     if (!userId) return
@@ -208,7 +218,9 @@ client.on(Events.VoiceStateUpdate, (oldState, newState) => {
     }
 })
 
-client.on(Events.InteractionCreate, async (interaction) => {
+registerEvent(client, Events.InteractionCreate, async (interaction) => {
+    if (shuttingDown) return
+    const delivery = await interactionDeliveries.run(interaction.id, async () => {
     try {
         if (interaction.inGuild() && interaction.isChatInputCommand()) {
             const control = normalizeControlConfig(getServerConfig(interaction.guildId).config)
@@ -220,7 +232,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
             if (!isCommandEnabled(control, slashName) || levelingDisabled || moderationDisabled) {
                 await interaction.reply({
-                    content: "⛔ That command is disabled in this server.",
+                    content: "That command is disabled in this server.",
                     ephemeral: true,
                     allowedMentions: { parse: [], users: [], roles: [], repliedUser: false },
                 }).catch(() => {})
@@ -231,18 +243,21 @@ client.on(Events.InteractionCreate, async (interaction) => {
         await moderationCmd.handleInteraction(interaction)
     } catch (err) {
         console.error("Interaction error:", err.message)
-        const reply = { content: "❌ An error occurred while processing that command.", ephemeral: true }
+        const reply = { content: "Unable to process that command. Please try again.", ephemeral: true }
         if (interaction.replied || interaction.deferred) {
             await interaction.followUp(reply).catch(() => {})
         } else {
             await interaction.reply(reply).catch(() => {})
         }
     }
+    })
+    if (delivery.reason === "capacity") log.warn("Interaction delivery capacity exceeded")
 })
 
-client.on(Events.MessageCreate, async (message) => {
+registerEvent(client, Events.MessageCreate, async (message) => {
     if (message.author.bot) return
-    if (!message.guild) return
+    if (!message.guild || shuttingDown) return
+    const delivery = await messageDeliveries.run(message.id, async () => {
 
     const guildId = message.guild.id
     const channelId = message.channel.id
@@ -258,6 +273,8 @@ client.on(Events.MessageCreate, async (message) => {
         if (await moderationCmd.handlePrefixCommand(message)) return
     } catch (err) {
         log.error(`handlePrefixCommand failed: ${err.message}`, { stack: err.stack, guildId, channelId })
+        await replySafe(message, "Unable to process that command. Please try again.").catch(() => {})
+        return
     }
 
     if (!isChannelAllowed(guildId, channelId)) return
@@ -418,21 +435,29 @@ client.on(Events.MessageCreate, async (message) => {
             log.error(`XP post-processing failed: ${err.message}`, { stack: err.stack, userId })
         }
     }
+    })
+    if (delivery.reason === "capacity") log.warn("Message delivery capacity exceeded")
 })
 
-async function shutdown(signal) {
-    log.info(`Received ${signal} — shutting down gracefully...`)
-    try {
-        client.destroy()
-        log.info("Discord client destroyed")
-        if (mongoose.connection.readyState === 1) {
-            await mongoose.connection.close()
-            log.info("MongoDB connection closed")
+async function shutdown(signal, exitCode = 0) {
+    if (shutdownPromise) return shutdownPromise
+    shuttingDown = true
+    shutdownPromise = (async () => {
+        const deadline = setTimeout(() => process.exit(1), 12000)
+        try {
+            clearInterval(memoryCleanupTimer)
+            await client.destroy()
+            await stopWebhookServer()
+            if (mongoose.connection.readyState !== 0) await mongoose.connection.close()
+        } catch {
+            exitCode = 1
+            log.error("Shutdown failed")
+        } finally {
+            clearTimeout(deadline)
+            process.exit(exitCode)
         }
-    } catch (err) {
-        log.error(`Shutdown error: ${err.message}`)
-    }
-    process.exit(0)
+    })()
+    return shutdownPromise
 }
 
 process.on("SIGTERM", () => shutdown("SIGTERM"))
@@ -446,10 +471,15 @@ process.on("uncaughtException", (err) => {
     log.error(`Uncaught exception: ${err?.message || err}`, { stack: err?.stack })
 })
 
-startWebhookServer()
-setClient(client)
+async function start() {
+    await connectDatabase()
+    if (shuttingDown) return
+    setClient(client)
+    startWebhookServer()
+    await client.login(process.env.BOT_TOKEN)
+}
 
-client.login(process.env.BOT_TOKEN).catch(err => {
-    console.error("Login error:", err.message)
-    process.exit(1)
+start().catch(() => {
+    log.error("Startup failed; check Discord and database configuration")
+    void shutdown("startup failure", 1)
 })
